@@ -14,6 +14,29 @@ const symbols = {
 const moves = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }
 const shapeDragType = 'application/x-archive-shape'
 
+const toolPaths = {
+  select: 'm5 3 14 9-7 1-3 7L5 3Z',
+  pan: 'M7 12V7a1.5 1.5 0 0 1 3 0v4-6a1.5 1.5 0 0 1 3 0v6-5a1.5 1.5 0 0 1 3 0v6-3a1.5 1.5 0 0 1 3 0v6a6 6 0 0 1-6 6h-1a6 6 0 0 1-5-2.6l-3-4a1.6 1.6 0 0 1 2.5-2L8 14',
+  undo: 'M9 5 4 10l5 5M4 10h10a5 5 0 0 1 0 10h-2',
+  redo: 'm15 5 5 5-5 5m5-5H10a5 5 0 0 0 0 10h2',
+  minus: 'M6 12h12',
+  plus: 'M6 12h12m-6-6v12',
+  rename: 'm4 16 11-11 4 4L8 20H4Zm9-9 4 4',
+  properties: 'M4 6h16M4 12h16M4 18h16M9 4v4m6 2v4m-6 2v4',
+  delete: 'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 10v7m4-7v7',
+  close: 'm6 6 12 12m0-12L6 18',
+}
+
+function GraphTool({ icon, label, children, className, ...props }) {
+  return (
+    <button type="button" className={`graph-tool${className ? ` ${className}` : ''}`}
+      aria-label={label} title={label} {...props}>
+      {icon && <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path d={toolPaths[icon]} /></svg>}
+      {children}
+    </button>
+  )
+}
+
 function Symbol({ shape }) {
   return (
     <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true">
@@ -120,7 +143,7 @@ function GraphInspector({ selection, nodes, entries, openEntry, save, close }) {
     <form className="graph-inspector" onSubmit={submit}>
       <div className="graph-inspector-heading">
         <h2>{isNode ? 'Node properties' : 'Connection properties'}</h2>
-        <button type="button" className="btn" onClick={close} aria-label="Close properties">×</button>
+        <GraphTool icon="close" label="Close properties" onClick={close} />
       </div>
       {!isNode && <p>{nodes.get(item.from)?.label} → {nodes.get(item.to)?.label}</p>}
       {isNode && <label>Shape<select name="shape" defaultValue={item.shape}>
@@ -416,21 +439,25 @@ export default function Graph({ graph = emptyGraph, entries, openEntry, update: 
     }}>
       <header className="graph-header">
         <h1>Graph</h1>
-        <div className="graph-tools" role="group" aria-label="Canvas tools">
-          <button className="btn" aria-pressed={!hand && !placing && !connecting} onClick={cancelTool}>Select</button>
-          <button className="btn" aria-pressed={hand} onClick={() => {
-            cancelTool()
-            setHand(!hand)
-          }}>Pan</button>
-          <button className="btn" disabled={!history.current.undo.length} onClick={() => replay('undo')}>Undo</button>
-          <button className="btn" disabled={!history.current.redo.length} onClick={() => replay('redo')}>Redo</button>
+        <div className="graph-tools">
+          <div className="graph-tool-group" role="group" aria-label="Canvas tools">
+            <GraphTool icon="select" label="Select" aria-pressed={!hand && !placing && !connecting} onClick={cancelTool} />
+            <GraphTool icon="pan" label="Pan" aria-pressed={hand} onClick={() => {
+              cancelTool()
+              setHand(!hand)
+            }} />
+          </div>
+          <div className="graph-tool-group" role="group" aria-label="Edit history">
+            <GraphTool icon="undo" label="Undo" disabled={!history.current.undo.length} onClick={() => replay('undo')} />
+            <GraphTool icon="redo" label="Redo" disabled={!history.current.redo.length} onClick={() => replay('redo')} />
+          </div>
         </div>
-        <div className="actions graph-zoom" aria-label="Canvas zoom" role="group">
-          <button className="btn" aria-label="Zoom out" disabled={scale <= .3} onClick={() => magnify(Math.max(.3, scale - .15))}>−</button>
-          <button className="btn" aria-label="Reset view" onClick={() => { setZoom(null); setOffset({ x: 0, y: 0 }) }}>
+        <div className="graph-tool-group graph-zoom" aria-label="Canvas zoom" role="group">
+          <GraphTool icon="minus" label="Zoom out" disabled={scale <= .3} onClick={() => magnify(Math.max(.3, scale - .15))} />
+          <GraphTool label="Reset view" className="graph-zoom-value" onClick={() => { setZoom(null); setOffset({ x: 0, y: 0 }) }}>
             {Math.round(scale * 100)}%
-          </button>
-          <button className="btn" aria-label="Zoom in" disabled={scale >= 1.8} onClick={() => magnify(Math.min(1.8, scale + .15))}>+</button>
+          </GraphTool>
+          <GraphTool icon="plus" label="Zoom in" disabled={scale >= 1.8} onClick={() => magnify(Math.min(1.8, scale + .15))} />
         </div>
       </header>
       <div className="graph-layout">
@@ -548,10 +575,12 @@ export default function Graph({ graph = emptyGraph, entries, openEntry, update: 
       </div>
       <footer className="graph-context">
         <p role="status">{hint}</p>
-        {selection && <div className="actions" aria-label="Selected item tools">
-          <button className="btn" onClick={() => setRenaming(selected.id)}>Rename</button>
-          <button className="btn" aria-expanded={properties} onClick={() => setProperties(!properties)}>Properties</button>
-          <button className="btn danger" onClick={remove}>Delete {selected.kind === 'node' ? 'node' : 'connection'}</button>
+        {selection && <div className="graph-tool-group graph-selection-tools" role="group" aria-label="Selected item tools">
+          <GraphTool icon="rename" label="Rename" onClick={() => setRenaming(selected.id)}>Rename</GraphTool>
+          <GraphTool icon="properties" label="Properties" aria-expanded={properties}
+            onClick={() => setProperties(!properties)}>Properties</GraphTool>
+          <GraphTool icon="delete" label={selected.kind === 'node' ? 'Delete node' : 'Delete connection'}
+            className="graph-delete" onClick={remove} />
         </div>}
       </footer>
     </div>

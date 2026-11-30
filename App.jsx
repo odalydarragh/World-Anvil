@@ -142,7 +142,9 @@ export default function App() {
   }
 
   function setMap(map) {
-    updateArchive(previous => ({ ...previous, map, pins: [] }))
+    updateArchive(previous => ({ ...previous, map, pins: [] }), map
+      ? map.source === 'Azgaar' ? `Imported ${map.name || 'Azgaar map'}.` : 'Map image uploaded.'
+      : undefined)
   }
 
   function showCapture() {

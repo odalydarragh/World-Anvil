@@ -3,6 +3,7 @@ import { statuses, sortOrder } from './archive'
 import { types } from './data'
 import { profileValues } from './character'
 import { MapPinDialog } from './Dialogs'
+import { readAzgaarMap, sanitizeSvg } from './azgaar'
 
 export function PageHead({ title, subtitle, children }) {
   return (
@@ -209,31 +210,36 @@ export function WorldMap({ archive, openEntry, onUpload, onRemove, onPin, notify
   const [reading, setReading] = useState(false)
   const fileInput = useRef(null)
   const places = archive.entries.filter(entry => entry.type === 'Places and landscape')
+  const mapImage = typeof archive.map === 'string' ? archive.map : archive.map?.src
+  const mapInfo = typeof archive.map === 'object' ? archive.map : null
 
-  function upload(event) {
+  async function upload(event) {
     const file = event.target.files[0]
     event.target.value = ''
     if (!file) return
     setReading(true)
-    const reader = new FileReader()
-    function handleError() {
-      setReading(false)
-      notify('Could not open this map image. Choose a different image and try again.')
-    }
-    reader.onload = async () => {
+    try {
+      if (file.size > 50_000_000) throw new Error('This map file is over 50 MB. Export a smaller map image from Azgaar and try again.')
+      const isAzgaar = file.name.toLowerCase().endsWith('.map')
+      const isSvg = file.type === 'image/svg+xml' || file.name.toLowerCase().endsWith('.svg')
+      const details = isAzgaar ? readAzgaarMap(await file.text()) : null
+      const source = details?.svg ?? (isSvg ? sanitizeSvg(await file.text()) : file)
+      const blob = source instanceof Blob ? source : new Blob([source], { type: 'image/svg+xml' })
+      const reader = new FileReader()
+      const dataUrl = await new Promise((resolve, reject) => {
+        reader.onload = () => resolve(reader.result)
+        reader.onerror = () => reject(new Error('Could not read that file.'))
+        reader.readAsDataURL(blob)
+      })
       const image = new Image()
-      image.src = reader.result
-      try {
-        await image.decode()
-      } catch {
-        handleError()
-        return
-      }
-      onUpload(reader.result)
+      image.src = dataUrl
+      await image.decode()
+      onUpload(details ? { src: dataUrl, source: 'Azgaar', ...details } : dataUrl)
+    } catch (error) {
+      notify(error instanceof Error ? error.message : 'Could not open this map file. Choose a different file and try again.')
+    } finally {
       setReading(false)
     }
-    reader.onerror = handleError
-    reader.readAsDataURL(file)
   }
 
   function pin(event) {
@@ -245,19 +251,25 @@ export function WorldMap({ archive, openEntry, onUpload, onRemove, onPin, notify
 
   return (
     <>
-      <PageHead title="Map" subtitle="Connect places in the encyclopedia to locations on your map." />
+      <PageHead title="Map" subtitle="Upload an image or an Azgaar .map save, then connect places in the encyclopedia." />
       <div className="actions map-actions">
-        <input type="file" accept="image/*" hidden ref={fileInput} onChange={upload} />
+        <input type="file" accept="image/*,.svg,.map" hidden ref={fileInput} onChange={upload} />
         <button className="btn primary" disabled={reading} onClick={() => fileInput.current.click()}>Upload map</button>
-        {archive.map && places.length > 0 &&
+        {mapImage && places.length > 0 &&
           <button className="btn" disabled={reading} onClick={() => setPosition({ x: 50, y: 50 })}>Place a pin</button>}
-        {archive.map && <button className="btn" disabled={reading} onClick={onRemove}>Remove map</button>}
+        {mapImage && <button className="btn" disabled={reading} onClick={onRemove}>Remove map</button>}
       </div>
+      <p className="notice map-hint">Supported: image, SVG, and Azgaar .map files. Azgaar map artwork is imported here; keep the original .map save to continue editing it in Azgaar.</p>
       {reading && <p className="notice" role="status">Opening map…</p>}
+      {mapInfo?.source === 'Azgaar' && <section className="map-details" aria-label="Imported Azgaar map details">
+        <div><strong>{mapInfo.name || 'Azgaar map'}</strong>
+          {(mapInfo.era || mapInfo.year) && <small>{[mapInfo.era, mapInfo.year].filter(Boolean).join(' · ')}</small>}</div>
+        {mapInfo.description && <p>{mapInfo.description}</p>}
+      </section>}
       <div className="mapbox">
-        {archive.map ? (
+        {mapImage ? (
           <div className={places.length ? 'mapwrap can-pin' : 'mapwrap'} onClick={pin}>
-            <img src={archive.map} alt="Your uploaded world map" />
+            <img src={mapImage} alt={mapInfo?.name ? `Map of ${mapInfo.name}` : 'Your uploaded world map'} />
             {archive.pins.map((item, index) => {
               const entry = archive.entries.find(entry => entry.id === item.id)
               return entry && <button className="pin" key={`${item.id}-${index}`} title={entry.name}
@@ -265,9 +277,9 @@ export function WorldMap({ archive, openEntry, onUpload, onRemove, onPin, notify
                 onClick={() => openEntry(entry.id)}>{entry.name}</button>
             })}
           </div>
-        ) : <p className="empty">No map yet. Upload an image to start placing pins.</p>}
+        ) : <p className="empty">No map yet. Upload an image, SVG, or Azgaar .map save to start placing pins.</p>}
       </div>
-      {archive.map && <p className="notice">{places.length ? 'Select a spot on the map or use Place a pin.'
+      {mapImage && <p className="notice">{places.length ? 'Select a spot on the map or use Place a pin.'
         : 'Add a place to your encyclopedia before placing a pin.'}</p>}
       {position && <MapPinDialog places={places} position={position} onClose={() => setPosition(null)}
         onSave={item => { onPin(item); setPosition(null) }} />}

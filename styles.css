@@ -376,6 +376,19 @@ nav .export { border-top-color: var(--rule); border-radius: 0; }
 .event-title { font: 1.65rem/1.15 var(--display); padding-block: .25rem; }
 
 .map-actions { margin-bottom: 1rem; }
+.map-hint { margin: -.45rem 0 1rem; }
+.map-details {
+  display: grid;
+  gap: .45rem;
+  padding: .85rem 1rem;
+  margin-bottom: 1rem;
+  border-left: 2px solid var(--brass);
+  background: var(--paper);
+}
+.map-details > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: .35rem .8rem; }
+.map-details strong { font: 1.2rem/1.2 var(--display); }
+.map-details small { color: var(--muted); }
+.map-details p { color: var(--muted); font-size: .9rem; }
 .mapbox {
   background: var(--paper);
   border: 1px solid var(--rule);
