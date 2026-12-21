@@ -176,3 +176,83 @@ test('sample world is independent, with resolved mentions, relations and graph l
     if (edge.entryId) assert.ok(ids.has(edge.entryId))
   }
 })
+
+test('JSON download is portable and includes a single copy of a legacy map', async t => {
+  let anchor, blob
+  globalThis.document = { createElement: () => (anchor = { click() {} }) }
+  t.after(() => { delete globalThis.document })
+  t.mock.method(URL, 'createObjectURL', value => { blob = value; return 'blob:test' })
+  core.exportArchiveJson(legacy, 'Érin Bay')
+  assert.equal(anchor.download, 'érin-bay.json')
+  const json = await blob.text()
+  const backup = JSON.parse(json)
+  assert.equal(backup.version, 2)
+  assert.ok(Number.isFinite(Date.parse(backup.exportedAt)))
+  assert.equal(json.split('data:image').length, 2)
+  assert.deepEqual(core.parseArchiveJson(json), { archive: core.normalizeArchive(legacy), worldName: 'Érin Bay' })
+})
+
+function localStore(t) {
+  const values = new Map()
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  const store = {
+    getItem: key => values.get(key) ?? null,
+    setItem: (key, value) => values.set(key, String(value)),
+    removeItem: key => values.delete(key),
+  }
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: store })
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, 'localStorage', original)
+    else delete globalThis.localStorage
+  })
+  return store
+}
+
+test('world registry preserves the original legacy save, isolates worlds and repairs active selection', async t => {
+  const store = localStore(t)
+  const storage = await import('../storage.js')
+  store.setItem(core.storageKey, JSON.stringify(legacy))
+  assert.deepEqual(storage.listWorlds().map(world => world.id), ['default'])
+  assert.equal(store.getItem(core.storageKey), JSON.stringify(legacy))
+  assert.equal(core.loadArchive().map, legacy.map)
+  assert.equal(storage.loadWorldData('default').maps[0].src, legacy.map)
+  const world = await storage.createWorld('Second', { entries: [bay] })
+  storage.setActiveWorldId(world.id)
+  assert.equal(storage.getActiveWorldId(), world.id)
+  storage.renameWorld(world.id, 'Harbour')
+  assert.equal(storage.listWorlds().find(item => item.id === world.id).name, 'Harbour')
+  assert.equal(storage.loadWorldData(world.id).entries.length, 1)
+  assert.equal(await storage.saveWorldData('default', legacy), true)
+  assert.equal(JSON.parse(store.getItem(core.storageKey)).entries.length, 2)
+  assert.equal((await storage.hydrateWorldMedia(storage.loadWorldData('default'))).maps[0].src, legacy.map)
+  await storage.deleteWorld(world.id)
+  assert.equal(storage.getActiveWorldId(), 'default')
+  assert.equal(storage.listWorlds().length, 1)
+  assert.equal(storage.loadWorldData(world.id).entries.length, 0)
+})
+
+test('media fallback hydrates references without mutating input, scoped by world prefix', async () => {
+  const storage = await import('../storage.js')
+  await storage.saveMediaBlob('a:map', legacy.map)
+  await storage.saveMediaBlob('aa:map', legacy.map)
+  const archive = core.normalizeArchive({ ...legacy, map: 'idb:a:map' })
+  const hydrated = await storage.hydrateWorldMedia(archive)
+  assert.equal(archive.map.src, 'idb:a:map')
+  assert.equal(hydrated.map.src, legacy.map)
+  assert.equal(hydrated.maps[0].src, legacy.map)
+  await storage.clearWorldMedia('a')
+  assert.equal(await storage.loadMediaBlob('a:map'), null)
+  assert.equal(await storage.loadMediaBlob('aa:map'), legacy.map)
+  await storage.deleteMediaBlob('aa:map')
+  assert.equal(await storage.loadMediaBlob('aa:map'), null)
+})
+
+test('quota errors preserve the last durable save and make the latest edit available for this session', async t => {
+  const store = localStore(t)
+  const storage = await import('../storage.js')
+  store.setItem(core.storageKey, JSON.stringify(legacy))
+  store.setItem = () => { throw new Error('Quota exceeded') }
+  assert.equal(await storage.saveWorldData('default', { entries: [bay] }), false)
+  assert.equal(store.getItem(core.storageKey), JSON.stringify(legacy))
+  assert.equal(storage.loadWorldData('default').entries.length, 1)
+})
