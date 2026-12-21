@@ -526,9 +526,19 @@ export default function App() {
       `Added reverse link on ${target.name}`,
       () => updateArchive(previous => ({
         ...previous,
-        entries: previous.entries.map(entry => entry.id === linkedId
-          ? { ...entry, relations: entry.relations.filter(item => item !== reciprocal), updated: Date.now() }
-          : entry),
+        entries: previous.entries.map(entry => {
+          if (entry.id !== linkedId) return entry
+          const matchIndex = entry.relations.findLastIndex(item =>
+            item.kind === reciprocal.kind &&
+            item.target === reciprocal.target &&
+            item.when === reciprocal.when)
+          if (matchIndex === -1) return entry
+          return {
+            ...entry,
+            relations: entry.relations.filter((_, index) => index !== matchIndex),
+            updated: Date.now(),
+          }
+        }),
       }), 'Removed reverse link'),
     )
   }

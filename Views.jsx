@@ -466,11 +466,15 @@ export function Timeline({ entries, calendar, initialEra = '', openEntry, onAddE
                         {onNudgeOrder && eraEvents.length > 1 && (
                           <div className="event-nudge">
                             <button type="button" className="nudge-btn" disabled={index === 0}
-                              aria-label={`Move ${entry.name} earlier`} title="Move earlier"
-                              onClick={() => onNudgeOrder(eraEvents, index, -1)}>↑</button>
+                              aria-label={reverse ? `Move ${entry.name} later` : `Move ${entry.name} earlier`}
+                              title={reverse ? 'Move later' : 'Move earlier'}
+                              onClick={() => onNudgeOrder(reverse ? [...eraEvents].reverse() : eraEvents,
+                                reverse ? eraEvents.length - 1 - index : index, reverse ? 1 : -1)}>↑</button>
                             <button type="button" className="nudge-btn" disabled={index === eraEvents.length - 1}
-                              aria-label={`Move ${entry.name} later`} title="Move later"
-                              onClick={() => onNudgeOrder(eraEvents, index, 1)}>↓</button>
+                              aria-label={reverse ? `Move ${entry.name} earlier` : `Move ${entry.name} later`}
+                              title={reverse ? 'Move earlier' : 'Move later'}
+                              onClick={() => onNudgeOrder(reverse ? [...eraEvents].reverse() : eraEvents,
+                                reverse ? eraEvents.length - 1 - index : index, reverse ? -1 : 1)}>↓</button>
                           </div>
                         )}
                       </div>

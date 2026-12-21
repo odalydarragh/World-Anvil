@@ -99,7 +99,7 @@
   align-items: center;
   font-size: .85rem;
   color: var(--muted);
-  margin-top: -.35rem;
+  margin-top: .75rem;
   margin-bottom: .5rem;
 }
 .tag-pills { display: flex; flex-wrap: wrap; gap: .35rem; }

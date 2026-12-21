@@ -153,10 +153,12 @@ function MentionTextarea({ name, label, value, onChange, entries, className, sty
     if (!textarea) return
     const at = mentionContext(value, textarea.selectionStart)
     if (!at) return
-    const next = `${value.slice(0, at.start)}@${entryName}${value.slice(at.end)}`
+    const tail = value.slice(at.end)
+    const spacer = tail && !/^\s/.test(tail) ? ' ' : tail ? '' : ' '
+    const next = `${value.slice(0, at.start)}@${entryName}${spacer}${tail}`
     onChange(next)
-    const nextCaret = at.start + entryName.length + 1
-    setDismissed(false)
+    const nextCaret = at.start + entryName.length + 1 + spacer.length
+    setDismissed(true)
     requestAnimationFrame(() => {
       textarea.focus()
       textarea.setSelectionRange(nextCaret, nextCaret)
