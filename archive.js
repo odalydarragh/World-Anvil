@@ -1,4 +1,4 @@
-import { characterGroups, characterSections } from './character'
+import { characterGroups, characterSections } from './character.js'
 
 export const storageKey = 'world-archive-v1'
 export const statuses = ['Idea', 'Draft', 'Established']
