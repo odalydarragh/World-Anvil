@@ -1,18 +1,20 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useEffect, useEffectEvent, useId, useMemo, useRef, useState } from 'react'
+import { freeSlots, syncArchive } from './graphArchive.js'
+import { arrowPath, drawEdges, edgeInk, graphBounds, graphSvg, linkedGlyph, selectedInk, symbols } from './graphArtwork.js'
+import { GRAPH_HEIGHT, GRAPH_WIDTH, NODE_MARGIN_X, NODE_MARGIN_Y, layoutGraph } from './graphLayout.js'
 import './graph.css'
 
-const board = { width: 960, height: 640 }
+const board = { width: GRAPH_WIDTH, height: GRAPH_HEIGHT }
 const emptyGraph = { nodes: [], edges: [] }
-const symbols = {
-  person: ['Person', 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8ZM4 21v-2a8 8 0 0 1 16 0v2Z'],
-  book: ['Book', 'M12 6c-3-2-6-2-9-1v14c3-1 6-1 9 1 3-2 6-2 9-1V5c-3-1-6-1-9 1Zm0 0v14'],
-  weapon: ['Weapon', 'm8 16 9-12 4-1-1 4-12 9Zm-3-2 5 5m-3-2-4 4'],
-  heart: ['Heart', 'M12 20 4.5 13a4.8 4.8 0 1 1 7.5-6 4.8 4.8 0 1 1 7.5 6Z'],
-  place: ['Place', 'M20 10c0 6-8 11-8 11S4 16 4 10a8 8 0 1 1 16 0ZM12 13a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z'],
-  note: ['Note', 'M5 3h10l4 4v14H5Zm10 0v5h4M8 12h8m-8 4h8'],
-}
 const moves = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }
 const shapeDragType = 'application/x-archive-shape'
+const grid = 24
+const minZoom = .04
+const maxZoom = 1.8
+const interactive = 'button, input, select, textarea, a, [contenteditable]:not([contenteditable="false"])'
+const editing = 'input, select, textarea, [contenteditable]:not([contenteditable="false"])'
+const clamp = (value, min, max) => Math.min(max, Math.max(min, value))
+const boardHeight = nodes => nodes.reduce((maximum, node) => Math.max(maximum, node.y + 90), board.height)
 
 const toolPaths = {
   select: 'm5 3 14 9-7 1-3 7L5 3Z',
@@ -25,6 +27,12 @@ const toolPaths = {
   properties: 'M4 6h16M4 12h16M4 18h16M9 4v4m6 2v4m-6 2v4',
   delete: 'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 10v7m4-7v7',
   close: 'm6 6 12 12m0-12L6 18',
+  fit: 'M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5M9 12h6m-3-3v6',
+  grid: 'M5 5h.01m7 0h.01m7 0h.01M5 12h.01m7 0h.01m7 0h.01M5 19h.01m7 0h.01m7 0h.01',
+  tidy: 'M3 9h6V3H3Zm12 12h6v-6h-6ZM3 21h6v-6H3Zm3-12v6m3 3h6m2-13h4m-2-2v4',
+  export: 'M12 3v12m-5-5 5 5 5-5M4 14v6h16v-6',
+  linked: linkedGlyph,
+  focus: 'M6 6h.01m12 0h.01M6 18h.01m12 0h.01M7 7l3 3m4 0 3-3M7 17l3-3m4 0 3 3m-2-5a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z',
 }
 
 function GraphTool({ icon, label, children, className, ...props }) {
@@ -40,7 +48,7 @@ function GraphTool({ icon, label, children, className, ...props }) {
 function Symbol({ shape }) {
   return (
     <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true">
-      <path d={symbols[shape][1]} />
+      <path d={(symbols[shape] ?? symbols.note)[1]} />
     </svg>
   )
 }
@@ -67,39 +75,12 @@ function InlineLabel({ item, position, commit, cancel }) {
     }} />
 }
 
-function clampNode(x, y, height) {
-  return {
-    x: Math.max(90, Math.min(board.width - 90, x)),
-    y: Math.max(53, Math.min(height - 53, y)),
+function clampNode(x, y, height, snap) {
+  function axis(value, margin, extent) {
+    if (!snap) return clamp(value, margin, extent - margin)
+    return grid * clamp(Math.round(value / grid), Math.ceil(margin / grid), Math.floor((extent - margin) / grid))
   }
-}
-
-function connectionPath(source, target, offset, label, height) {
-  const dx = target.x - source.x
-  const dy = target.y - source.y
-  const length = Math.hypot(dx, dy) || 1
-  const center = { x: (source.x + target.x) / 2, y: (source.y + target.y) / 2 }
-  const halfWidth = Math.min(88, 14 + label.length * 4)
-  const candidates = [offset, -offset, offset * 1.5, -offset * 1.5, offset * 2, -offset * 2].map(distance => ({
-    x: center.x - dy / length * distance / 2,
-    y: center.y + dx / length * distance / 2,
-  }))
-  const labelPoint = candidates.find(({ x, y }) =>
-    x >= halfWidth && x <= board.width - halfWidth && y >= 24 && y <= height - 24 &&
-    [source, target].every(node => Math.abs(x - node.x) > 78 + halfWidth || Math.abs(y - node.y) > 56)
-  ) ?? candidates[0]
-  const middle = { x: 2 * labelPoint.x - center.x, y: 2 * labelPoint.y - center.y }
-  function endpoint(node, fallback) {
-    const x = middle.x - node.x || fallback.x - node.x
-    const y = middle.y - node.y || fallback.y - node.y
-    const inset = Math.min(.8, 1 / Math.max(Math.abs(x) / 75, Math.abs(y) / 31))
-    return `${node.x + x * inset},${node.y + y * inset}`
-  }
-  return {
-    path: `M${endpoint(source, target)} Q${middle.x},${middle.y} ${endpoint(target, source)}`,
-    x: Math.max(halfWidth, Math.min(board.width - halfWidth, labelPoint.x)),
-    y: Math.max(24, Math.min(height - 24, labelPoint.y)),
-  }
+  return { x: axis(x, NODE_MARGIN_X, board.width), y: axis(y, NODE_MARGIN_Y, height) }
 }
 
 function webUrl(value) {
@@ -116,7 +97,8 @@ function GraphLink({ item, entries, openEntry }) {
   const url = webUrl(item.url)
   return (
     <div className="graph-links">
-      {entry && <button type="button" className="textbtn" onClick={() => openEntry(entry.id)}>Open {entry.name}</button>}
+      {entry && <button type="button" className="textbtn" title={entry.name}
+        onClick={() => openEntry(entry.id)}>Open entry</button>}
       {url && <a href={url} target="_blank" rel="noopener noreferrer">Open web link</a>}
     </div>
   )
@@ -136,7 +118,9 @@ function GraphInspector({ selection, nodes, entries, openEntry, save, close }) {
       form.elements.url.reportValidity()
       return
     }
-    save({ entryId: fields.get('entry'), url, ...(isNode && { shape: fields.get('shape') }) })
+    save({ entryId: fields.get('entry'), url, ...(isNode
+      ? { shape: fields.get('shape') }
+      : { style: fields.get('style'), direction: fields.get('direction') }) })
   }
 
   return (
@@ -145,10 +129,20 @@ function GraphInspector({ selection, nodes, entries, openEntry, save, close }) {
         <h2>{isNode ? 'Node properties' : 'Connection properties'}</h2>
         <GraphTool icon="close" label="Close properties" onClick={close} />
       </div>
-      {!isNode && <p>{nodes.get(item.from)?.label} → {nodes.get(item.to)?.label}</p>}
+      {!isNode && <p>{nodes.get(item.from)?.label} {item.direction === 'bidirectional' ? '↔'
+        : item.direction === 'undirected' ? '—' : '→'} {nodes.get(item.to)?.label}</p>}
       {isNode && <label>Shape<select name="shape" defaultValue={item.shape}>
         {Object.entries(symbols).map(([id, [name]]) => <option key={id} value={id}>{name}</option>)}
       </select></label>}
+      {!isNode && <>
+        <label>Line style<select name="style" defaultValue={item.style ?? 'solid'}>
+          <option value="solid">Solid</option><option value="dashed">Dashed</option>
+        </select></label>
+        <label>Direction<select name="direction" defaultValue={item.direction ?? 'directed'}>
+          <option value="directed">Directed</option><option value="bidirectional">Bidirectional</option>
+          <option value="undirected">Undirected</option>
+        </select></label>
+      </>}
       <label>Archive entry<select name="entry" defaultValue={item.entryId}>
         <option value="">None</option>
         {entries.map(entry => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
@@ -161,19 +155,128 @@ function GraphInspector({ selection, nodes, entries, openEntry, save, close }) {
   )
 }
 
+function ArchivePicker({ entries, graph, apply, close }) {
+  const dialog = useRef(null)
+  const search = useRef(null)
+  const title = useId()
+  const [query, setQuery] = useState('')
+  const [checked, setChecked] = useState(new Set())
+  const present = new Set(graph.nodes.map(node => node.entryId).filter(Boolean))
+  const matching = entries.filter(entry => [entry.name, entry.type, ...(entry.aliases ?? [])]
+    .some(text => (text ?? '').toLowerCase().includes(query.trim().toLowerCase())))
+  const available = matching.filter(entry => !present.has(entry.id))
+  const missing = entries.filter(entry => !present.has(entry.id))
+  const selectedIds = missing.filter(entry => checked.has(entry.id)).map(entry => entry.id)
+  const allChecked = available.length > 0 && available.every(entry => checked.has(entry.id))
+
+  useEffect(() => {
+    dialog.current.showModal()
+    search.current.focus()
+  }, [])
+
+  function submit(ids) {
+    apply(ids)
+    dialog.current.close()
+  }
+
+  function toggle(ids, value) {
+    setChecked(previous => {
+      const next = new Set(previous)
+      for (const id of ids) value ? next.add(id) : next.delete(id)
+      return next
+    })
+  }
+
+  return <dialog ref={dialog} className="graph-archive" aria-labelledby={title} onClose={close}>
+    <div className="graph-inspector-heading">
+      <h2 id={title}>From the archive</h2>
+      <GraphTool icon="close" label="Close archive picker" onClick={() => dialog.current.close()} />
+    </div>
+    <p>Place encyclopedia entries on the graph. Recorded relationships and @mentions between graph entries are linked too.</p>
+    <label>Search archive entries<input ref={search} type="search" value={query} onChange={event => setQuery(event.target.value)} /></label>
+    <div className="graph-archive-options">
+      <button type="button" className="btn" disabled={!available.length}
+        onClick={() => toggle(available.map(entry => entry.id), !allChecked)}>
+        {allChecked ? 'Clear matching' : 'Select all matching'}
+      </button>
+      <p role="status">{selectedIds.length} selected · {matching.length} shown</p>
+    </div>
+    <ul className="graph-archive-entries">
+      {matching.map(entry => <li key={entry.id}>
+        <label>
+          <input type="checkbox" checked={present.has(entry.id) || checked.has(entry.id)}
+            disabled={present.has(entry.id)} onChange={event => toggle([entry.id], event.target.checked)} />
+          <strong>{entry.name}</strong>
+          <small>{present.has(entry.id) ? 'On graph' : entry.type}</small>
+        </label>
+      </li>)}
+      {!matching.length && <li className="empty">{entries.length ? 'No entries match your search.' : 'The encyclopedia is empty.'}</li>}
+    </ul>
+    <div className="dialogactions">
+      <button type="button" className="btn" disabled={present.size < 2} onClick={() => submit([])}>Sync links</button>
+      <button type="button" className="btn" disabled={!missing.length}
+        onClick={() => submit(missing.map(entry => entry.id))}>Add missing ({missing.length})</button>
+      <button type="button" className="btn primary" disabled={!selectedIds.length}
+        onClick={() => submit(selectedIds)}>Add selected ({selectedIds.length})</button>
+    </div>
+  </dialog>
+}
+
+function NodeSearch({ nodes, jump }) {
+  const [query, setQuery] = useState('')
+  const [expanded, setExpanded] = useState(false)
+  const resultsId = useId()
+  const matches = nodes.filter(node => node.label.toLowerCase().includes(query.trim().toLowerCase()))
+
+  function choose(node) {
+    jump(node)
+    setQuery('')
+    setExpanded(false)
+  }
+
+  return <form className="graph-search" role="search" aria-label="Graph nodes" onSubmit={event => {
+    event.preventDefault()
+    if (matches[0]) choose(matches[0])
+  }} onBlur={event => {
+    if (!event.currentTarget.contains(event.relatedTarget)) setExpanded(false)
+  }} onKeyDown={event => {
+    if (event.key === 'Escape' && expanded) {
+      event.stopPropagation()
+      event.currentTarget.elements.nodeQuery.focus()
+      setExpanded(false)
+    }
+  }}>
+    <input type="search" name="nodeQuery" aria-label="Find a node" placeholder="Find a node…"
+      aria-controls={resultsId} autoComplete="off" value={query}
+      onFocus={() => setExpanded(true)} onChange={event => { setExpanded(true); setQuery(event.target.value) }} />
+    <div id={resultsId} className="graph-search-results" hidden={!expanded}>
+      <ul>{matches.slice(0, 20).map(node => <li key={node.id}>
+        <button type="button" onClick={() => choose(node)}><Symbol shape={node.shape} />{node.label}</button>
+      </li>)}</ul>
+      {!matches.length && <p role="status">No matching nodes.</p>}
+      {matches.length > 20 && <p role="status">Showing 20 of {matches.length} nodes. Keep typing to narrow the results.</p>}
+    </div>
+  </form>
+}
+
 export default function Graph({ graph = emptyGraph, entries, openEntry, update: updateGraph }) {
   const [selected, setSelected] = useState(null)
   const [connecting, setConnecting] = useState(null)
   const [placing, setPlacing] = useState(null)
   const [hand, setHand] = useState(false)
+  const [space, setSpace] = useState(false)
   const [renaming, setRenaming] = useState(null)
   const [properties, setProperties] = useState(false)
   const [wire, setWire] = useState(null)
   const [panning, setPanning] = useState(false)
-  const [zoom, setZoom] = useState(null)
+  const [view, setView] = useState(null)
   const [size, setSize] = useState(board)
-  const [offset, setOffset] = useState({ x: 0, y: 0 })
   const [dragging, setDragging] = useState(null)
+  const [snap, setSnap] = useState(false)
+  const [archiveOpen, setArchiveOpen] = useState(false)
+  const [focusNeighbors, setFocusNeighbors] = useState(false)
+  const [notice, setNotice] = useState('')
+  const lastShape = useRef('note')
   const drag = useRef(null)
   const wireDrag = useRef(null)
   const pan = useRef(null)
@@ -181,17 +284,28 @@ export default function Graph({ graph = emptyGraph, entries, openEntry, update: 
   const boardRef = useRef(null)
   const ignoreClick = useRef(null)
   const viewport = useRef(null)
+  const page = useRef(null)
   const history = useRef({ undo: [], redo: [] })
-  const scale = zoom ?? Math.min(1, Math.max(.78, size.width / board.width))
-  const nodes = new Map(graph.nodes.map(node => [node.id, node.id === dragging?.id ? { ...node, ...dragging } : node]))
-  const height = graph.nodes.reduce((maximum, node) => Math.max(maximum, node.y + 90), board.height)
-  const constrain = (position, magnification = scale) => ({
-    x: Math.min(0, Math.max(size.width - board.width * magnification, position.x)),
-    y: Math.min(0, Math.max(size.height - height * magnification, position.y)),
-  })
-  const camera = constrain(offset)
+  const markerId = useId()
+  const defaultView = { x: 0, y: 0, scale: Math.min(1, Math.max(.78, size.width / board.width)) }
+  const camera = view ?? defaultView
+  const { scale } = camera
+  const panMode = hand || space
+  const nodes = useMemo(() => new Map(graph.nodes.map(node => [
+    node.id, node.id === dragging?.id ? { ...node, ...dragging } : node,
+  ])), [graph.nodes, dragging])
+  const height = boardHeight(graph.nodes)
+  const edges = useMemo(() => drawEdges(graph.edges, nodes, height), [graph.edges, nodes, height])
+  const validEntryIds = useMemo(() => new Set(entries.map(entry => entry.id)), [entries])
   const inspected = selected?.kind === 'node' ? nodes.get(selected.id) : graph.edges.find(edge => edge.id === selected?.id)
   const selection = inspected && { kind: selected.kind, item: inspected }
+  const hasEntry = selection?.item.entryId && validEntryIds.has(selection.item.entryId)
+  const focusedNode = focusNeighbors && selection?.kind === 'node' ? selection.item.id : null
+  const neighbors = new Set(focusedNode ? [focusedNode] : [])
+  if (focusedNode) for (const { from, to } of graph.edges) {
+    if (from === focusedNode) neighbors.add(to)
+    if (to === focusedNode) neighbors.add(from)
+  }
 
   useEffect(() => {
     const observer = new ResizeObserver(([{ contentRect }]) =>
@@ -200,11 +314,64 @@ export default function Graph({ graph = emptyGraph, entries, openEntry, update: 
     return () => observer.disconnect()
   }, [])
 
+  const wheel = useEffectEvent(event => {
+    if (!event.deltaY || event.target.closest(editing)) return
+    event.preventDefault()
+    const rect = viewport.current.getBoundingClientRect()
+    const pixels = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? size.height : 1)
+    magnify(Math.exp(-clamp(pixels, -300, 300) * .0024), { x: event.clientX - rect.left, y: event.clientY - rect.top })
+  })
+
+  const shortcuts = useEffectEvent(event => {
+    const target = event.target
+    if (!(target instanceof Element) || target.closest(`dialog, ${editing}`) ||
+      (!page.current.contains(target) && !target.contains(page.current))) return
+    const command = event.ctrlKey || event.metaKey
+    const key = event.key.toLowerCase()
+    if (key === 'escape' && !event.defaultPrevented) cancelTool()
+    if (event.code === 'Space' && !command && !event.altKey &&
+      (!target.closest(interactive) || target.matches('.graph-node, .graph-edge'))) {
+      if (!target.matches('button')) event.preventDefault()
+      setSpace(true)
+    }
+    if (event.defaultPrevented || archiveOpen) return
+    if (!command && (key === 'delete' || key === 'backspace') && selection) {
+      event.preventDefault()
+      if (!event.repeat) remove()
+    } else if (command && !event.altKey && ['0', 'z', 'y', 'd'].includes(key)) {
+      if (key === 'd' && !inspected) return
+      if (key === 'd' && selected.kind !== 'node') return
+      event.preventDefault()
+      if (key === '0') fit()
+      if (key === 'd' && !event.repeat) duplicate(inspected)
+      if (key === 'z' || key === 'y') replay(key === 'y' || event.shiftKey ? 'redo' : 'undo')
+    }
+  })
+
+  useEffect(() => {
+    const canvas = viewport.current
+    const onWheel = event => wheel(event)
+    const onKeyDown = event => shortcuts(event)
+    const releaseSpace = event => { if (event.type === 'blur' || event.code === 'Space') setSpace(false) }
+    canvas.addEventListener('wheel', onWheel, { passive: false })
+    window.addEventListener('keydown', onKeyDown)
+    window.addEventListener('keyup', releaseSpace)
+    window.addEventListener('blur', releaseSpace)
+    return () => {
+      canvas.removeEventListener('wheel', onWheel)
+      window.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('keyup', releaseSpace)
+      window.removeEventListener('blur', releaseSpace)
+    }
+  }, [])
+
   function update(change) {
     updateGraph(previous => {
+      const next = change(previous)
+      if (next === previous) return previous
       history.current.undo = [...history.current.undo.slice(-39), previous]
       history.current.redo = []
-      return change(previous)
+      return next
     })
   }
 
@@ -215,35 +382,74 @@ export default function Graph({ graph = emptyGraph, entries, openEntry, update: 
     history.current[reverse].push(graph)
     setSelected(null)
     setRenaming(null)
+    setWire(null)
+    setNotice('')
     cancelTool()
     updateGraph(() => next)
   }
 
   function point(event) {
     const rect = boardRef.current.getBoundingClientRect()
-    return { x: (event.clientX - rect.left) / scale, y: (event.clientY - rect.top) / scale }
+    const renderedScale = rect.width / board.width || scale
+    return { x: (event.clientX - rect.left) / renderedScale, y: (event.clientY - rect.top) / renderedScale }
   }
 
   function addNode(shape, at) {
-    const slots = Array.from({ length: (Math.ceil(height / 101) + 1) * 5 },
-      (_, i) => ({ x: 98 + (i % 5) * 188, y: 92 + Math.floor(i / 5) * 101 }))
-    const position = at ? clampNode(at.x, at.y, height) : slots.find(slot => graph.nodes.every(node =>
-      Math.abs(node.x - slot.x) >= 165 || Math.abs(node.y - slot.y) >= 82))
+    const position = at ? clampNode(at.x, at.y, height, snap) : freeSlots(graph.nodes)()
     const node = { id: crypto.randomUUID(), label: symbols[shape][0], shape, ...position, entryId: '', url: '' }
     update(previous => ({ ...previous, nodes: [...previous.nodes, node] }))
+    lastShape.current = shape
     setSelected({ kind: 'node', id: node.id })
     setRenaming(node.id)
     setPlacing(null)
     setConnecting(null)
-    if (!at) setOffset(constrain({
-      x: size.width / 2 - position.x * scale,
-      y: size.height / 2 - position.y * scale,
-    }))
+    if (!at) reveal(position)
+  }
+
+  function duplicate(node) {
+    const next = { ...node, ...freeSlots(graph.nodes)(), id: crypto.randomUUID(), label: `${node.label.slice(0, 153)} (copy)` }
+    update(previous => ({ ...previous, nodes: [...previous.nodes, next] }))
+    setRenaming(null)
+    jump(next)
+    setNotice('Node duplicated.')
+  }
+
+  function importArchive(ids) {
+    const next = syncArchive(graph, entries, ids)
+    if (next === graph) {
+      setNotice('Archive links are already up to date.')
+      return
+    }
+    update(() => next)
+    const added = next.nodes.length - graph.nodes.length
+    const linked = next.edges.length - graph.edges.length
+    setNotice(`Added ${added} ${added === 1 ? 'entry' : 'entries'} and ${linked} ${linked === 1 ? 'link' : 'links'}.`)
+    if (added) fit(next)
+  }
+
+  function tidy() {
+    const arranged = layoutGraph(graph)
+    const next = { ...graph, nodes: arranged.nodes }
+    if (graph.nodes.some((node, index) => node.x !== next.nodes[index].x || node.y !== next.nodes[index].y)) {
+      update(() => next)
+      setNotice('Graph tidied. Use Undo to restore the previous layout.')
+    }
+    fit(next)
+  }
+
+  function downloadSvg() {
+    const url = URL.createObjectURL(new Blob([graphSvg(graph)], { type: 'image/svg+xml;charset=utf-8' }))
+    const link = document.createElement('a')
+    link.href = url
+    link.download = 'world-archive-graph.svg'
+    link.click()
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
   }
 
   function connect(from, to) {
     if (!from || !to || from === to) return
-    const edge = { id: crypto.randomUUID(), from, to, label: 'Connection', entryId: '', url: '' }
+    const edge = { id: crypto.randomUUID(), from, to, label: 'Connection', entryId: '', url: '',
+      style: 'solid', direction: 'directed' }
     update(previous => ({ ...previous, edges: [...previous.edges, edge] }))
     setSelected({ kind: 'edge', id: edge.id })
     setRenaming(edge.id)
@@ -265,7 +471,7 @@ export default function Graph({ graph = emptyGraph, entries, openEntry, update: 
   }
 
   function startWire(event, id) {
-    if (event.button !== 0) return
+    if (panMode || event.button !== 0) return
     wireDrag.current = { id, x: event.clientX, y: event.clientY, moved: false }
     event.currentTarget.setPointerCapture(event.pointerId)
   }
@@ -294,11 +500,11 @@ export default function Graph({ graph = emptyGraph, entries, openEntry, update: 
   function startPan(event) {
     suppressClick.current = false
     const middleButton = event.button === 1
-    const blankPress = event.button === 0 && !placing && !connecting &&
-      !event.target.closest('button, input') && (hand || event.pointerType !== 'touch')
+    const blankPress = event.button === 0 && (panMode || (!placing && !connecting)) &&
+      !event.target.closest(interactive) && (panMode || event.pointerType !== 'touch')
     if (!middleButton && !blankPress) return
     if (middleButton) event.preventDefault()
-    pan.current = { x: event.clientX, y: event.clientY, camera, pointerId: event.pointerId }
+    pan.current = { x: event.clientX, y: event.clientY, camera: renderedCamera(), pointerId: event.pointerId }
   }
 
   function movePan(event) {
@@ -312,23 +518,63 @@ export default function Graph({ graph = emptyGraph, entries, openEntry, update: 
       viewport.current.setPointerCapture(event.pointerId)
       setPanning(true)
     }
-    setOffset(constrain({ x: gesture.camera.x + dx, y: gesture.camera.y + dy }))
+    const magnification = gesture.camera.scale
+    setView({
+      x: clamp(gesture.camera.x + dx, size.width / 2 - board.width * magnification, size.width / 2),
+      y: clamp(gesture.camera.y + dy, size.height / 2 - height * magnification, size.height / 2),
+      scale: magnification,
+    })
   }
 
-  function endPan() {
+  function endPan(event) {
+    if (pan.current?.pointerId !== event.pointerId) return
     suppressClick.current = Boolean(pan.current?.active)
     pan.current = null
     setPanning(false)
   }
 
-  function magnify(next) {
-    const center = { x: size.width / 2, y: size.height / 2 }
-    const ratio = next / scale
-    setZoom(next)
-    setOffset(constrain({
-      x: center.x - (center.x - camera.x) * ratio,
-      y: center.y - (center.y - camera.y) * ratio,
-    }, next))
+  function renderedCamera() {
+    const paper = viewport.current.getBoundingClientRect()
+    const rect = boardRef.current.getBoundingClientRect()
+    return { x: rect.left - paper.left, y: rect.top - paper.top, scale: rect.width / board.width || scale }
+  }
+
+  function magnify(factor, anchor = { x: size.width / 2, y: size.height / 2 }) {
+    const rendered = camera.travel && renderedCamera()
+    setView(previous => {
+      const current = previous?.travel && rendered ? rendered : previous ?? defaultView
+      const next = clamp(current.scale * factor, Math.min(minZoom, current.scale), maxZoom)
+      const ratio = next / current.scale
+      return {
+        x: anchor.x - (anchor.x - current.x) * ratio,
+        y: anchor.y - (anchor.y - current.y) * ratio,
+        scale: next,
+      }
+    })
+  }
+
+  function fit(target = graph) {
+    const drawn = target === graph ? edges : drawEdges(target.edges,
+      new Map(target.nodes.map(node => [node.id, node])), boardHeight(target.nodes))
+    const bounds = graphBounds(target.nodes, drawn)
+    if (!bounds) { setView(null); return }
+    const margin = Math.min(24, size.width * .1, size.height * .1)
+    const next = Math.min(1.25, (size.width - 2 * margin) / (bounds.right - bounds.left),
+      (size.height - 2 * margin) / (bounds.bottom - bounds.top))
+    if (next <= 0) return
+    setView({
+      x: size.width / 2 - (bounds.left + bounds.right) / 2 * next,
+      y: size.height / 2 - (bounds.top + bounds.bottom) / 2 * next,
+      scale: next, travel: true,
+    })
+  }
+
+  function jump(node) {
+    cancelTool()
+    setRenaming(null)
+    setSelected({ kind: 'node', id: node.id })
+    const next = Math.max(scale, Math.min(1, size.width / 330))
+    setView({ x: size.width / 2 - node.x * next, y: size.height / 2 - node.y * next, scale: next, travel: true })
   }
 
   function reveal(position) {
@@ -337,33 +583,38 @@ export default function Graph({ graph = emptyGraph, entries, openEntry, update: 
     const margin = { x: Math.min(size.width / 2, 96 * scale), y: Math.min(size.height / 2, 52 * scale) }
     const dx = Math.max(margin.x - x, 0) - Math.max(x - (size.width - margin.x), 0)
     const dy = Math.max(margin.y - y, 0) - Math.max(y - (size.height - margin.y), 0)
-    if (dx || dy) setOffset(constrain({ x: camera.x + dx, y: camera.y + dy }))
+    if (dx || dy) setView({ x: camera.x + dx, y: camera.y + dy, scale })
   }
 
   function updateNode(id, position) {
-    update(previous => ({ ...previous, nodes: previous.nodes.map(node => node.id === id ? { ...node, ...position } : node) }))
+    update(previous => {
+      const current = previous.nodes.find(item => item.id === id)
+      return !current || (current.x === position.x && current.y === position.y) ? previous
+        : { ...previous, nodes: previous.nodes.map(item => item.id === id ? { ...item, ...position } : item) }
+    })
   }
 
   function startDrag(event, node) {
-    if (connecting !== null || hand || event.button !== 0) return
+    if (connecting !== null || panMode || event.button !== 0) return
     ignoreClick.current = null
-    drag.current = { id: node.id, x: node.x, y: node.y, startX: event.clientX, startY: event.clientY }
+    drag.current = { id: node.id, x: node.x, y: node.y, startX: event.clientX, startY: event.clientY,
+      scale: renderedCamera().scale, pointerId: event.pointerId }
     event.currentTarget.setPointerCapture(event.pointerId)
   }
 
   function moveDrag(event) {
     const current = drag.current
-    if (!current) return
-    const dx = (event.clientX - current.startX) / scale
-    const dy = (event.clientY - current.startY) / scale
+    if (!current || current.pointerId !== event.pointerId) return
+    const dx = event.clientX - current.startX
+    const dy = event.clientY - current.startY
     if (!current.position && Math.hypot(dx, dy) < 4) return
-    current.position = clampNode(current.x + dx, current.y + dy, height)
+    current.position = clampNode(current.x + dx / current.scale, current.y + dy / current.scale, height, snap)
     setDragging({ id: current.id, ...current.position })
   }
 
   function endDrag(event) {
     const current = drag.current
-    if (!current) return
+    if (!current || current.pointerId !== event.pointerId) return
     drag.current = null
     setDragging(null)
     if (event.type === 'pointercancel') return
@@ -394,29 +645,22 @@ export default function Graph({ graph = emptyGraph, entries, openEntry, update: 
   }
 
   function remove() {
+    if (!selected) return
     const { id, kind } = selected
     const isNode = kind === 'node'
     const hasConnections = graph.edges.some(edge => edge.from === id || edge.to === id)
     if (isNode && hasConnections && !window.confirm('Delete this node and its connections?')) return
     update(previous => ({
+      ...previous,
       nodes: isNode ? previous.nodes.filter(node => node.id !== id) : previous.nodes,
       edges: previous.edges.filter(edge => isNode ? edge.from !== id && edge.to !== id : edge.id !== id),
     }))
     setSelected(null)
     setConnecting(null)
+    setRenaming(null)
+    setNotice(isNode ? 'Node deleted.' : 'Connection deleted.')
+    viewport.current?.focus({ preventScroll: true })
   }
-
-  const peerCounts = new Map()
-  const edges = graph.edges.flatMap(edge => {
-    const source = nodes.get(edge.from)
-    const target = nodes.get(edge.to)
-    if (!source || !target) return []
-    const key = [source.id, target.id].sort().join(':')
-    const slot = peerCounts.get(key) ?? 0
-    peerCounts.set(key, slot + 1)
-    const offset = (88 + Math.floor(slot / 2) * 72) * (slot % 2 ? -1 : 1) * (source.id < target.id ? 1 : -1)
-    return [{ edge, ...connectionPath(source, target, offset, edge.label, height) }]
-  })
 
   function cancelTool() {
     setPlacing(null)
@@ -426,17 +670,12 @@ export default function Graph({ graph = emptyGraph, entries, openEntry, update: 
 
   const hint = placing ? `Click the canvas to place a ${symbols[placing][0].toLowerCase()}.`
     : connecting ? `Select a destination for ${nodes.get(connecting)?.label}.`
-      : hand ? 'Drag the canvas to pan.' : ''
+      : panMode ? 'Drag the canvas to pan.' : ''
+  const wireSource = wire && nodes.get(wire.from)
+  const dimEdge = edge => Boolean(focusedNode && edge.from !== focusedNode && edge.to !== focusedNode)
 
   return (
-    <div className="graph-page" onKeyDown={event => {
-      if (event.key === 'Escape') cancelTool()
-      const key = event.key.toLowerCase()
-      if ((!event.ctrlKey && !event.metaKey) || !['z', 'y'].includes(key) ||
-        event.target.closest('input, select, textarea')) return
-      event.preventDefault()
-      replay(key === 'y' || event.shiftKey ? 'redo' : 'undo')
-    }}>
+    <div className="graph-page" ref={page}>
       <header className="graph-header">
         <h1>Graph</h1>
         <div className="graph-tools">
@@ -446,6 +685,7 @@ export default function Graph({ graph = emptyGraph, entries, openEntry, update: 
               cancelTool()
               setHand(!hand)
             }} />
+            <GraphTool icon="grid" label="Snap to grid" aria-pressed={snap} onClick={() => setSnap(!snap)} />
           </div>
           <div className="graph-tool-group" role="group" aria-label="Edit history">
             <GraphTool icon="undo" label="Undo" disabled={!history.current.undo.length} onClick={() => replay('undo')} />
@@ -453,14 +693,29 @@ export default function Graph({ graph = emptyGraph, entries, openEntry, update: 
           </div>
         </div>
         <div className="graph-tool-group graph-zoom" aria-label="Canvas zoom" role="group">
-          <GraphTool icon="minus" label="Zoom out" disabled={scale <= .3} onClick={() => magnify(Math.max(.3, scale - .15))} />
-          <GraphTool label="Reset view" className="graph-zoom-value" onClick={() => { setZoom(null); setOffset({ x: 0, y: 0 }) }}>
-            {Math.round(scale * 100)}%
+          <GraphTool icon="minus" label="Zoom out" disabled={scale <= minZoom} onClick={() => magnify(1 / 1.2)} />
+          <GraphTool label="Reset view" className="graph-zoom-value" onClick={() => setView(null)}>
+            {scale >= .01 ? Math.round(scale * 100) : (scale * 100).toFixed(1)}%
           </GraphTool>
-          <GraphTool icon="plus" label="Zoom in" disabled={scale >= 1.8} onClick={() => magnify(Math.min(1.8, scale + .15))} />
+          <GraphTool icon="plus" label="Zoom in" disabled={scale >= maxZoom} onClick={() => magnify(1.2)} />
+          <GraphTool icon="fit" label="Fit to view" aria-keyshortcuts="Control+0 Meta+0"
+            disabled={!nodes.size} onClick={() => fit()} />
         </div>
       </header>
       <div className="graph-layout">
+        <div className="graph-workbench">
+          <div className="graph-tool-group" role="group" aria-label="Graph actions">
+            <GraphTool label="From archive" icon="plus" aria-haspopup="dialog"
+              onClick={() => { cancelTool(); setNotice(''); setArchiveOpen(true) }}>From archive</GraphTool>
+            <GraphTool label="Tidy layout" icon="tidy" disabled={nodes.size < 2}
+              onClick={tidy}>Tidy layout</GraphTool>
+            <GraphTool label="Export SVG" icon="export" disabled={!nodes.size} onClick={downloadSvg}>Export SVG</GraphTool>
+          </div>
+          {nodes.size > 0 && <NodeSearch nodes={graph.nodes} jump={node => {
+            jump(node)
+            viewport.current.focus({ preventScroll: true })
+          }} />}
+        </div>
         <aside className="graph-palette" aria-label="Shapes">
           <h2>Shapes</h2>
           {Object.entries(symbols).map(([id, [label]]) => (
@@ -468,11 +723,13 @@ export default function Graph({ graph = emptyGraph, entries, openEntry, update: 
               aria-pressed={placing === id} title={`Drag or place a ${label.toLowerCase()}`}
               onDragStart={event => {
                 cancelTool()
+                lastShape.current = id
                 event.dataTransfer.setData(shapeDragType, id)
                 event.dataTransfer.effectAllowed = 'copy'
               }}
               onClick={event => {
                 cancelTool()
+                lastShape.current = id
                 if (event.detail === 0) addNode(id)
                 else setPlacing(placing === id ? null : id)
               }}>
@@ -484,16 +741,22 @@ export default function Graph({ graph = emptyGraph, entries, openEntry, update: 
           <img className="graph-scene" src={`${import.meta.env.BASE_URL}archive-desk.webp`}
             width="1500" height="1000" alt="" draggable={false} />
           <div className="graph-canvas" ref={viewport} tabIndex={0} role="region" aria-label="Graph canvas"
-            data-tool={hand ? 'pan' : placing ? 'place' : connecting ? 'connect' : undefined}
+            data-tool={panMode ? 'pan' : placing ? 'place' : connecting ? 'connect' : undefined}
             data-panning={panning || undefined} onPointerDown={startPan} onPointerMove={movePan}
-            onPointerUp={endPan} onPointerCancel={endPan} onPointerLeave={event => {
-              if (pan.current && !event.currentTarget.hasPointerCapture(event.pointerId)) endPan()
+            onPointerUp={endPan} onPointerCancel={endPan} onLostPointerCapture={event => {
+              if (event.target === event.currentTarget) endPan(event)
+            }} onPointerLeave={event => {
+              if (pan.current && !event.currentTarget.hasPointerCapture(event.pointerId)) endPan(event)
             }}
             onClick={event => {
               if (suppressClick.current) return
-              if (event.target.closest('button, input') || hand) return
+              if (event.target.closest(interactive) || panMode) return
               if (placing) addNode(placing, point(event))
-              else { setSelected(null); setConnecting(null) }
+              else { setSelected(null); setConnecting(null); setNotice('') }
+            }}
+            onDoubleClick={event => {
+              if (suppressClick.current || panMode || placing || connecting || event.target.closest(interactive)) return
+              addNode(lastShape.current, point(event))
             }}
             onDragOver={event => {
               if (!event.dataTransfer.types.includes(shapeDragType)) return
@@ -507,24 +770,34 @@ export default function Graph({ graph = emptyGraph, entries, openEntry, update: 
               addNode(shape, point(event))
             }}>
             {!graph.nodes.length && <div className="graph-empty">
-              <p>Drag in a shape, or select one and tap the canvas.</p></div>}
-              <div className="graph-board" ref={boardRef} style={{ width: board.width, height,
+              <p>Drag in a shape, double-click the paper, or add entries from the archive.</p></div>}
+              <div className="graph-board" ref={boardRef} data-travel={camera.travel || undefined}
+                data-grid={snap || undefined} style={{ width: board.width, height,
                 transform: `translate(${camera.x}px, ${camera.y}px) scale(${scale})`,
                 '--camera-x': camera.x, '--camera-y': camera.y, '--graph-scale': scale,
+                '--graph-grid': `${grid}px`,
                 '--paper-width': size.width, '--paper-height': size.height }}>
                 <svg className="graph-lines" width={board.width} height={height} aria-hidden="true">
-                  <defs><marker id="graph-arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
-                    <path d="M0 0 8 4 0 8Z" />
-                  </marker></defs>
-                  {edges.map(({ edge, path }) => <path key={edge.id} d={path} markerEnd="url(#graph-arrow)"
-                    className={selected?.id === edge.id ? 'active' : undefined} />)}
-                  {wire && <path className="graph-wire" d={`M${nodes.get(wire.from).x + 72},${nodes.get(wire.from).y} L${wire.x},${wire.y}`} />}
+                  <defs>{[edgeInk, selectedInk].map((ink, i) =>
+                    <marker key={ink} id={`${markerId}-${i}`} markerWidth="8" markerHeight="8"
+                      refX="8" refY="4" orient="auto-start-reverse" markerUnits="userSpaceOnUse">
+                      <path fill={ink} d={arrowPath} />
+                    </marker>)}</defs>
+                  {edges.map(({ edge, path, dashed, arrowStart, arrowEnd }) => {
+                    const active = selected?.kind === 'edge' && selected.id === edge.id
+                    const arrow = `url(#${markerId}-${active ? 1 : 0})`
+                    return <path key={edge.id} d={path} markerStart={arrowStart ? arrow : undefined}
+                      markerEnd={arrowEnd ? arrow : undefined} strokeDasharray={dashed ? '7 5' : undefined}
+                      data-dim={dimEdge(edge) || undefined} className={active ? 'active' : undefined} />
+                  })}
+                  {wireSource && <path className="graph-wire" d={`M${wireSource.x + 72},${wireSource.y} L${wire.x},${wire.y}`} />}
                 </svg>
                 {edges.map(({ edge, x, y }) => (
                   <React.Fragment key={edge.id}>
-                    <button type="button" className="graph-edge" data-item-id={edge.id}
+                    <button type="button" className="graph-edge" data-item-id={edge.id} data-dim={dimEdge(edge) || undefined}
                       style={{ left: x, top: y, '--object-x': x, '--object-y': y }} title={edge.label}
-                      aria-label={`${edge.label}: ${nodes.get(edge.from).label} to ${nodes.get(edge.to).label}`}
+                      aria-label={`${edge.label}: ${nodes.get(edge.from).label} ${edge.direction === 'undirected'
+                        ? 'and' : edge.direction === 'bidirectional' ? 'both ways with' : 'to'} ${nodes.get(edge.to).label}`}
                       aria-pressed={selected?.id === edge.id} onClick={() => {
                         setConnecting(null)
                         setSelected({ kind: 'edge', id: edge.id })
@@ -541,24 +814,30 @@ export default function Graph({ graph = emptyGraph, entries, openEntry, update: 
                     data-target={wire?.target === node.id && wire.from !== node.id || undefined}
                     data-selected={selected?.id === node.id || connecting === node.id || undefined}
                     data-dragging={dragging?.id === node.id || undefined}
+                    data-dim={focusedNode && !neighbors.has(node.id) || undefined}
                     style={{ left: node.x, top: node.y, '--object-x': node.x, '--object-y': node.y }}>
                     <button type="button" className="graph-node" title={node.label} data-item-id={node.id}
+                      aria-label={validEntryIds.has(node.entryId) ? `${node.label}, linked archive entry` : undefined}
                       aria-pressed={selected?.id === node.id || connecting === node.id} onClick={event => {
                         if (event.detail === 0) ignoreClick.current = null
                         selectNode(node.id)
                       }} onDoubleClick={() => setRenaming(node.id)}
                       onFocus={event => { if (event.currentTarget.matches(':focus-visible')) reveal(node) }}
                       onPointerDown={event => startDrag(event, node)} onPointerMove={moveDrag}
-                      onPointerUp={endDrag} onPointerCancel={endDrag} onKeyDown={event => {
+                      onPointerUp={endDrag} onPointerCancel={endDrag} onLostPointerCapture={endDrag} onKeyDown={event => {
                         if (event.key === 'F2') { event.preventDefault(); setRenaming(node.id) }
                         const direction = moves[event.key]
                         if (!direction || connecting !== null) return
                         event.preventDefault()
-                        const next = clampNode(node.x + 12 * direction[0], node.y + 12 * direction[1], height)
+                        const step = snap ? grid : 12
+                        const next = clampNode(node.x + step * direction[0], node.y + step * direction[1], height, snap)
                         updateNode(node.id, next)
                         reveal(next)
                       }}>
                       <Symbol shape={node.shape} /><span>{node.label}</span>
+                      {validEntryIds.has(node.entryId) && <svg className="graph-linked-badge" viewBox="0 0 24 24" aria-hidden="true">
+                        <path d={linkedGlyph} />
+                      </svg>}
                     </button>
                     <button type="button" className="graph-port" aria-label={`Connect from ${node.label}`}
                       title="Drag to another node" onPointerDown={event => startWire(event, node.id)}
@@ -574,15 +853,20 @@ export default function Graph({ graph = emptyGraph, entries, openEntry, update: 
           entries={entries} openEntry={openEntry} save={save} close={() => setProperties(false)} />}
       </div>
       <footer className="graph-context">
-        <p role="status">{hint}</p>
+        <p role="status">{hint || notice}</p>
         {selection && <div className="graph-tool-group graph-selection-tools" role="group" aria-label="Selected item tools">
+          {hasEntry && <GraphTool icon="linked" label="Open entry"
+            onClick={() => openEntry(selection.item.entryId)}>Open entry</GraphTool>}
+          {selected.kind === 'node' && <GraphTool icon="focus" label="Focus neighbors" aria-pressed={focusNeighbors}
+            onClick={() => setFocusNeighbors(!focusNeighbors)}>Focus neighbors</GraphTool>}
           <GraphTool icon="rename" label="Rename" onClick={() => setRenaming(selected.id)}>Rename</GraphTool>
           <GraphTool icon="properties" label="Properties" aria-expanded={properties}
             onClick={() => setProperties(!properties)}>Properties</GraphTool>
           <GraphTool icon="delete" label={selected.kind === 'node' ? 'Delete node' : 'Delete connection'}
-            className="graph-delete" onClick={remove} />
+            aria-keyshortcuts="Delete Backspace" className="graph-delete" onClick={remove} />
         </div>}
       </footer>
+      {archiveOpen && <ArchivePicker entries={entries} graph={graph} apply={importArchive} close={() => setArchiveOpen(false)} />}
     </div>
   )
 }
