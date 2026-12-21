@@ -6,6 +6,8 @@ const worldKey = worldId => worldId === 'default' ? storageKey : `${storageKey}:
 const mediaPrefix = worldId => `${worldId}:`
 const sessionData = new Map()
 const sessionMedia = new Map()
+const pendingSnapshots = new Map()
+const deletedWorlds = new Set()
 
 // Resolve writes on transaction completion, not on request success: a quota
 // error can still abort the transaction after the individual put succeeded.
@@ -122,58 +124,102 @@ export function setActiveWorldId(id) {
 }
 
 export function loadWorldData(worldId) {
-  return normalizeArchive(readJson(worldKey(worldId)))
+  if (deletedWorlds.has(worldId)) return normalizeArchive(null)
+  const snapshot = pendingSnapshots.get(worldId)
+  return normalizeArchive(snapshot ? snapshot.archive : readJson(worldKey(worldId)))
 }
 
 // Reusing an unchanged image avoids copying megabytes into IndexedDB every
 // time an unrelated entry is edited. Weak keys let closed worlds be collected.
 const savedImages = new WeakMap()
 
+function* worldMedia(archive) {
+  for (const item of archive.maps) yield [item, 'src']
+  for (const item of archive.entries) {
+    if (item.image) yield [item, 'image']
+  }
+}
+
 export async function hydrateWorldMedia(raw) {
   const archive = normalizeArchive(raw)
-  await Promise.all(archive.maps.map(async map => {
-    if (!map.src.startsWith('idb:')) return
-    const key = map.src.slice(4)
+  await Promise.all(Array.from(worldMedia(archive), async ([item, field]) => {
+    if (!item[field].startsWith('idb:')) return
+    const key = item[field].slice(4)
     const src = await loadMediaBlob(key)
     if (src) {
-      map.src = src
-      savedImages.set(map, { key, src })
+      item[field] = src
+      savedImages.set(item, { key, src })
     }
   }))
   return archive
 }
 
+export function mergeHydratedMedia(current, hydrated) {
+  function merge(items, loaded, field) {
+    let result = items
+    let byId
+    items?.forEach((item, index) => {
+      if (!item[field]?.startsWith('idb:')) return
+      byId ??= new Map(loaded?.map(source => [source.id, source]))
+      const source = byId.get(item.id)
+      if (!source?.[field] || source[field].startsWith('idb:')) return
+      // A replacement can itself be a reference to a different image.
+      const cached = savedImages.get(source)
+      if (cached && item[field] !== `idb:${cached.key}`) return
+      const merged = { ...item, [field]: source[field] }
+      if (cached) savedImages.set(merged, cached)
+      if (result === items) result = items.slice()
+      result[index] = merged
+    })
+    return result
+  }
+  const maps = merge(current.maps, hydrated.maps, 'src')
+  const entries = merge(current.entries, hydrated.entries, 'image')
+  if (maps === current.maps) return entries === current.entries ? current : { ...current, entries }
+  return { ...current, entries, maps, map: maps[0], pins: maps[0].pins ?? [] }
+}
+
 function mediaKeys(archive, worldId) {
   const keys = new Set()
-  for (const map of archive.maps) {
-    if (map.src.startsWith(`idb:${mediaPrefix(worldId)}`)) keys.add(map.src.slice(4))
+  for (const [item, field] of worldMedia(archive)) {
+    if (item[field].startsWith(`idb:${mediaPrefix(worldId)}`)) keys.add(item[field].slice(4))
   }
   return keys
 }
 
 async function persist(worldId, raw) {
+  if (deletedWorlds.has(worldId)) return false
   const key = worldKey(worldId)
   const previous = mediaKeys(normalizeArchive(readJson(key, true)), worldId)
   const { map, pins, ...archive } = normalizeArchive(raw)
-  for (const image of archive.maps) {
-    if (!image.src.startsWith('data:')) continue
-    const original = raw.maps?.find(item => item?.id === image.id) ?? raw.map
+  let portraits
+  for (const [image, field] of worldMedia(archive)) {
+    const src = image[field]
+    if (!src.startsWith(field === 'image' ? 'data:image/' : 'data:')) continue
+    let original
+    if (field === 'image') {
+      portraits ??= new Map(raw.entries.filter(item => item?.image).map(item => [item.id, item]))
+      original = portraits.get(image.id)
+    } else {
+      original = raw.maps?.find(item => item?.id === image.id) ?? raw.map
+    }
     const cached = savedImages.get(original)
-    if (cached?.src === image.src && previous.has(cached.key)) {
-      image.src = `idb:${cached.key}`
+    if (cached?.src === src && previous.has(cached.key)) {
+      image[field] = `idb:${cached.key}`
       continue
     }
     // Never overwrite media referenced by the previous save: the following
     // localStorage write may fail even if IndexedDB still has room.
     const mediaKey = `${mediaPrefix(worldId)}${crypto.randomUUID()}`
-    if (await saveMediaBlob(mediaKey, image.src)) {
-      if (original && typeof original === 'object') savedImages.set(original, { key: mediaKey, src: image.src })
-      image.src = `idb:${mediaKey}`
+    if (await saveMediaBlob(mediaKey, src)) {
+      if (original && typeof original === 'object') savedImages.set(original, { key: mediaKey, src })
+      image[field] = `idb:${mediaKey}`
     } else {
       // No durable media store: keep the image inline when it fits. Do not
       // commit an idb: reference to memory that disappears after a refresh.
       sessionMedia.delete(mediaKey)
     }
+    if (deletedWorlds.has(worldId)) return false
   }
 
   const serialized = JSON.stringify(archive)
@@ -203,11 +249,18 @@ function enqueue(worldId, task) {
 }
 
 export function saveWorldData(worldId, archive) {
-  return enqueue(worldId, () => persist(worldId, archive))
+  if (deletedWorlds.has(worldId)) return Promise.resolve(false)
+  // Even two saves of the same object must have different queue identities.
+  const snapshot = { archive }
+  pendingSnapshots.set(worldId, snapshot)
+  return enqueue(worldId, () => persist(worldId, archive)).finally(() => {
+    if (pendingSnapshots.get(worldId) === snapshot) pendingSnapshots.delete(worldId)
+  })
 }
 
 export async function createWorld(name, initialArchive = {}) {
   const world = { id: crypto.randomUUID(), name: name.trim() || 'Untitled World', updated: Date.now() }
+  deletedWorlds.delete(world.id)
   writeIndex([...listWorlds(), world])
   await saveWorldData(world.id, initialArchive)
   return listWorlds().find(item => item.id === world.id)
@@ -223,6 +276,8 @@ export function renameWorld(worldId, name) {
 }
 
 export function deleteWorld(worldId) {
+  deletedWorlds.add(worldId)
+  pendingSnapshots.delete(worldId)
   return enqueue(worldId, async () => {
     const remaining = listWorlds().filter(world => world.id !== worldId)
     const removed = write(worldKey(worldId), null)

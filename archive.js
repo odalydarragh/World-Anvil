@@ -53,8 +53,10 @@ function relation(value) {
 
 export function normalizeEntry(entry) {
   const relations = Array.isArray(entry.relations) ? entry.relations : list(entry.relations)
+  const { image, ...fields } = entry
   return {
-    ...entry,
+    ...fields,
+    ...(text(image) && { image: text(image) }),
     id: id(entry.id),
     name: text(entry.name),
     type: text(entry.type) || 'Other lore',
@@ -199,8 +201,11 @@ export function makeMentions(entries) {
     },
     missing(text = '') {
       // Mask recognized names so nearby prose is not mistaken for a placeholder.
-      const unlinked = pattern ? text.replace(pattern, '') : text
-      return [...new Set(Array.from(unlinked.matchAll(/@([^@\n,.!?;]+)/g), match => match[1].trim()).filter(Boolean))]
+      const unlinked = pattern ? text.replace(pattern, ';') : text
+      const stop = /\s+(?:and|or|with|from|to|is|was|are|were|has|had)(?=\s|$)/
+      const names = Array.from(unlinked.matchAll(/@([^@\n,.!?;:()[\]"'’—–]+)/g),
+        match => match[1].trim().split(stop, 1)[0])
+      return [...new Set(names.filter(Boolean))]
     },
   }
 }
@@ -215,9 +220,10 @@ export function questionsFor(entries) {
     .map((question, index) => ({ entry, question, id: `${entry.id}-${index}` })))
 }
 
-function requirePortableMaps(archive) {
-  if (archive.maps.some(map => map.src.startsWith('idb:'))) {
-    throw new Error('A map image is missing from this backup. Load all map images before exporting.')
+function requirePortableMedia(archive) {
+  if (archive.maps.some(map => map.src.startsWith('idb:')) ||
+      archive.entries.some(entry => entry.image?.startsWith('idb:'))) {
+    throw new Error('An image is missing from this backup. Load all maps and portraits before exporting.')
   }
 }
 
@@ -237,7 +243,7 @@ export function parseArchiveJson(input) {
   const invalid = data.entries.findIndex(entry => !text(entry?.name))
   if (invalid !== -1) throw new Error(`Entry ${invalid + 1} is missing a name.`)
   const archive = normalizeArchive(data)
-  requirePortableMaps(archive)
+  requirePortableMedia(archive)
   return { archive, worldName: text(value.worldName) }
 }
 
@@ -404,7 +410,7 @@ export function exportMarkdown(archive, worldName, options) {
 
 export function exportArchiveJson(raw, worldName) {
   const archive = normalizeArchive(raw)
-  requirePortableMaps(archive)
+  requirePortableMedia(archive)
   // Omit legacy mirrors so a large map is only present once.
   const { map, pins, ...data } = archive
   const backup = {

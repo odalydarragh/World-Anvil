@@ -2,13 +2,13 @@ import { makeMentions, relationshipText } from './archive.js'
 import { profileValues } from './character.js'
 
 function entryTexts(entry) {
-  const profile = entry.type === 'People' ? profileValues(entry.profile) : []
+  const profile = entry.type === 'People' ? profileValues(entry.profile ?? {}) : []
   return [
     entry.description,
     entry.notes,
     ...(entry.relations ?? []).map(relationshipText),
     ...profile,
-  ].filter(Boolean)
+  ].filter(value => typeof value === 'string' && value)
 }
 
 export function analyzeArchiveHealth(archive) {
@@ -52,7 +52,7 @@ export function analyzeArchiveHealth(archive) {
     }
 
     for (const relation of entry.relations ?? []) {
-      const targetName = relation.target?.trim()
+      const targetName = relation.target?.trim().replace(/^@\s*/, '')
       if (!targetName) continue
       const linked = byLowerName.get(targetName.toLowerCase())
       if (linked && linked.id !== entry.id) {
@@ -92,7 +92,9 @@ export function analyzeArchiveHealth(archive) {
 
   const byType = new Map()
   const byStatus = new Map()
+  let imageCount = 0
   for (const entry of entries) {
+    if (entry.image) imageCount++
     byType.set(entry.type, (byType.get(entry.type) ?? 0) + 1)
     byStatus.set(entry.status, (byStatus.get(entry.status) ?? 0) + 1)
   }
@@ -103,6 +105,7 @@ export function analyzeArchiveHealth(archive) {
 
   return {
     totalEntries: entries.length,
+    imageCount,
     establishedCount,
     connectedCount,
     totalLinks,

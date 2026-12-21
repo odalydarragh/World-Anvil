@@ -100,22 +100,22 @@ export function weekdayForDay(calendar, totalDay) {
 
 export function sampleFantasyCalendar() {
   return normalizeCalendar({
-    epochName: 'After the Glass-Tide (AGT)',
+    epochName: 'Years of the Soundings',
     eras: [
-      { id: 'era-1', name: 'Age of Salt & Sail', span: 'Years 1 – 214 AGT', summary: 'Founding of the coastal charts and the first lighthouse compacts.' },
-      { id: 'era-2', name: 'The Lantern Schism', span: 'Years 215 – 289 AGT', summary: 'Rival guilds contested sea-lanes and glassmaking monopolies.' },
-      { id: 'era-3', name: 'The Quiet Concord', span: 'Years 290 – Present', summary: 'An uneasy peace kept by treaties, archivists, and tidal tolls.' },
+      { id: 'era-1', name: 'The Orchard Years', span: 'Before the first sounding', summary: 'The ferry ran between two rows of pear trees. At low water their roots still catch the oars.' },
+      { id: 'era-2', name: 'The Soundings', span: 'Years 1–58', summary: 'The pilots marked a channel past the seven stairs of Wrenmouth. Their last two records are the Long Ebb and the Bread Accord.' },
+      { id: 'era-3', name: 'The Clear-Glass Tide', span: 'Year 59 to the present', summary: 'The bakers weigh each river penny twice. Few of the new shards are green enough to glaze a loaf tin.' },
     ],
     weekdays: ['Tideday', 'Keelday', 'Glassday', 'Wickday', 'Saltday', 'Restday'],
     months: [
-      { id: 'm-1', name: 'Firstfrost', days: 30, season: 'Winter' },
-      { id: 'm-2', name: 'Deepfog', days: 30, season: 'Winter' },
-      { id: 'm-3', name: 'Thawbreak', days: 30, season: 'Spring' },
+      { id: 'm-1', name: 'Brinefrost', days: 30, season: 'Winter' },
+      { id: 'm-2', name: 'First Thaw', days: 30, season: 'Spring' },
+      { id: 'm-3', name: 'Reedrise', days: 30, season: 'Spring' },
       { id: 'm-4', name: 'Sailrise', days: 30, season: 'Spring' },
-      { id: 'm-5', name: 'Highsun', days: 32, season: 'Summer' },
-      { id: 'm-6', name: 'Ambercalm', days: 32, season: 'Summer' },
-      { id: 'm-7', name: 'Reapwind', days: 30, season: 'Autumn' },
-      { id: 'm-8', name: 'Ashfall', days: 30, season: 'Autumn' },
+      { id: 'm-5', name: 'Highwater', days: 32, season: 'Summer' },
+      { id: 'm-6', name: 'Glasscalm', days: 32, season: 'Summer' },
+      { id: 'm-7', name: 'Eelrun', days: 30, season: 'Autumn' },
+      { id: 'm-8', name: 'Pearfall', days: 30, season: 'Autumn' },
       { id: 'm-9', name: 'Lanternwatch', days: 30, season: 'Winter' },
       { id: 'm-10', name: 'Longnight', days: 26, season: 'Winter' },
     ],

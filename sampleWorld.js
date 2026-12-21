@@ -1,4 +1,92 @@
 import { normalizeArchive } from './archive.js'
+import { sampleFantasyCalendar } from './calendar.js'
+
+// The chart is self-contained so the sample also travels in offline backups.
+const chart = `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1260" height="800" viewBox="0 0 1260 800">
+  <title>The Glass-Tide Reach — a pilot’s chart of Wrenmouth</title>
+  <defs>
+    <radialGradient id="paper" r=".73"><stop stop-color="#fff1cb"/><stop offset=".8" stop-color="#edd5a0"/><stop offset="1" stop-color="#bb895b"/></radialGradient>
+    <linearGradient id="sea" x2="1" y2=".3"><stop stop-color="#a9cab2"/><stop offset="1" stop-color="#69a39d"/></linearGradient>
+    <pattern id="grain" width="63" height="47" patternUnits="userSpaceOnUse">
+      <path d="M6 3h8M2 14h2m19 5h4m6 13h2M12 40h1M48 7h3m-2 17h7m-9 20h3" stroke="#865624" opacity=".17"/>
+      <path d="M3 25h8m16-19h4m7 13h2M16 35h7m31-1h5" stroke="#fff8da" opacity=".45"/>
+    </pattern>
+    <pattern id="ripples" width="116" height="53" patternUnits="userSpaceOnUse">
+      <path d="M8 16q7 4 14 0q7 4 14 0m30 22q9 4 18 0q9 4 18 0M40 41h8" fill="none" stroke="#e1f2d9" opacity=".5"/>
+    </pattern>
+    <path id="reach" d="M-50 344Q58 324 127 347T264 330Q291 317 330 349T445 379L477 367 541 388 583 374 645 381 690 357 758 350Q812 329 852 259T962 211L1006 218 1026 197Q1061 209 1083 189T1160 157L1208 167 1310 119V668Q1240 652 1183 697T1050 704L979 666 936 671 905 637Q853 645 787 587T684 551L633 566 552 524Q488 516 425 466T280 452L224 471 183 461Q113 430-50 466Z"/>
+    <g id="reed" fill="none" stroke="#716837" stroke-width="2">
+      <path d="M0 0q1-13-3-21M0 0q4-17 11-19M0 0q-4-14-13-13M-14 3h30m-23 4h7"/>
+    </g>
+    <g id="terrace" stroke="#704427" stroke-linejoin="round">
+      <path d="M0 0h180l-7 10H-8Z" fill="#e3b879"/>
+      <path d="M12 0v-11l8-7 8 7V0m3 0v-9h18V0m17 0v-12l7-6 7 6V0m24 0v-10h25V0m7 0v-13l10-7 10 7V0" fill="#fff1cf"/>
+      <path d="M10-10l10-9 10 9m0 1l4-6h14l4 6m11-2 10-8 10 8m18 2 7-7h18l6 7m1-3 13-10 13 10" fill="#ad5939"/>
+      <path d="M19 0v-6m53 6v-6m73 6v-7" stroke-width="4"/>
+    </g>
+    <g id="stake" stroke="#4b3b32" fill="none">
+      <path d="M-9 1q9 3 18 0" /><path d="M0 0l-2-17" stroke-width="4"/>
+    </g>
+    <g id="ray" stroke="#443827"><path d="M-9 0L0-59 9 0Z" fill="#fff0c5"/><path d="M0 0v-59L9 0" fill="#a24930"/></g>
+  </defs>
+  <rect width="1260" height="800" fill="url(#paper)"/>
+  <g stroke-linejoin="round">
+    <use xlink:href="#reach" stroke="#b88f55" stroke-width="36" fill="none" stroke-dasharray="1 6"/>
+    <use xlink:href="#reach" stroke="#51462f" stroke-width="5" fill="url(#sea)"/>
+    <use xlink:href="#reach" stroke="#f4e0ac" stroke-width="2" fill="url(#ripples)"/>
+  </g>
+  <rect width="1260" height="800" fill="url(#grain)"/>
+  <path id="rhumb" d="M0 590H1260M1110 0V800M0 35L1260 665M0 743L1260 569M520 0L1260 740M850 0L1203 800M1260 290L1005 800M420 800L1260 544" fill="none" stroke="#573c2a" opacity=".28"/>
+  <g stroke="#544832" stroke-width="2" fill="none">
+    <path d="M48 396Q208 441 319 393T531 449Q660 525 845 472T1220 371" stroke-dasharray="3 9" stroke-linecap="round"/>
+    <path d="M135 521Q325 448 422 520T694 604T882 701M389 557Q439 550 501 594T658 634M814 249Q859 146 1012 163T1193 111" opacity=".4"/>
+    <path d="M868 117q10-8 22 4q7-14 20-10m-7 24q8-8 16 1q6-11 15-9M206 586q9-9 19 3q10-12 21-10"/>
+  </g>
+  <use xlink:href="#reed" x="130" y="306"/><use xlink:href="#reed" x="157" y="299"/>
+  <use xlink:href="#reed" x="337" y="507"/><use xlink:href="#reed" x="369" y="520"/>
+  <use xlink:href="#reed" x="809" y="659"/><use xlink:href="#reed" x="836" y="668"/>
+  <g id="seven-terraces">
+    ${Array.from({ length: 7 }, (_, i) => `<use xlink:href="#terrace" x="${389 + 14 * i}" y="${229 + 21 * i}"/>`).join('')}
+  </g>
+  <g stroke="#663f2d" stroke-width="2">
+    <path d="M620 240h20v19h20v19h20v19h20v19h20v19h20" fill="none" stroke-width="6"/>
+    <path d="M719 340v-16l12-14 12 14v16Z" fill="#fff1c1"/>
+    <path d="M715 324l16-17 16 17Z" fill="#a64a32"/><path d="M731 340v-10" stroke-width="5"/>
+    <path d="M370 275l37-10M631 229l32-49M621 456l34 50" fill="none" stroke-width="1"/>
+  </g>
+  <g transform="translate(568 441) rotate(-12)">
+    ${Array.from({ length: 6 }, (_, i) => `<use xlink:href="#stake" x="${i * 17}" y="${i % 2 * 4}"/>`).join('')}
+  </g>
+  <g transform="translate(858 448)" stroke="#3c4134" stroke-width="2">
+    <path d="M-36-4h73L20 6h-45Z" fill="#835239"/>
+    <path d="M-3-6v-59M-8-56Q-9-25-32-12h24ZM2-57Q22-44 26-13H2Z" fill="#fff1c5"/>
+    <path d="M-3-65l18 4-18 5Z" fill="#ae482e"/>
+  </g>
+  <g font-family="Georgia, serif" fill="#493522">
+    <text x="62" y="77" font-size="16" letter-spacing="5">THE NINE OARS · PILOT CHART</text>
+    <text x="59" y="136" font-size="53">The Glass-Tide Reach</text>
+    <path d="M64 158h433m7 0 7-6 7 6-7 6Z" stroke="#89472d"/>
+    <text x="205" y="274" font-size="27">Wrenmouth</text>
+    <g font-size="22" font-style="italic">
+      <text x="672" y="181">East stair</text><text x="615" y="529">Old ferry stakes</text>
+      <text x="518" y="698">The Mussel Beds</text>
+      <text x="69" y="434" font-size="19">Up to the orchards</text>
+      <text transform="translate(952 365) rotate(-12)" fill="#214b47" letter-spacing="4" font-size="29">Glasswater</text>
+    </g>
+    <g id="compass" transform="translate(1110 590)" text-anchor="middle" font-size="17">
+      <circle r="45" fill="#e6dbab" stroke="#443827"/><circle r="39" fill="none" stroke="#443827" stroke-dasharray="1 3"/>
+      ${Array.from({ length: 8 }, (_, i) => `<use xlink:href="#ray" transform="rotate(${i * 45}) scale(${i % 2 ? .56 : 1})"/>`).join('')}
+      <circle r="6" fill="#483827"/><text y="-68">N</text><text y="80">S</text><text x="-74" y="6">W</text><text x="74" y="6">E</text>
+    </g>
+    <g transform="translate(65 711)" font-size="18">
+      <path d="M0 0h270v9H0Z" fill="#fff1c1" stroke="#493522"/><path d="M0 0h90v9H0Zm180 0h90v9h-90Z"/>
+      <text y="-9">0</text><text x="85" y="-9">3</text><text x="175" y="-9">6</text><text x="265" y="-9">9 leagues</text>
+      <text y="36" font-style="italic">Chart width · 42 leagues</text>
+    </g>
+  </g>
+  <g fill="none" stroke="#624628"><rect x="18" y="18" width="1224" height="764" stroke-width="3"/><rect x="25" y="25" width="1210" height="750"/></g>
+</svg>`
+const chartSrc = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(chart)}`
 
 export function createSampleWorld() {
   const worldName = 'The Glass-Tide Reach'
@@ -105,6 +193,16 @@ export function createSampleWorld() {
   const now = Date.now()
   return normalizeArchive({
     worldName,
+    calendar: sampleFantasyCalendar(),
+    maps: [{
+      id: 'reach', name: 'The Glass-Tide Reach', src: chartSrc, source: 'The Nine Oars',
+      era: 'The Clear-Glass Tide', year: 81, scaleWidth: 42, scalePerWidth: 42, scaleUnit: 'leagues',
+      description: 'A pilot’s chart of the seven terraces, the east stair and the old ferry stakes at low water.',
+      pins: [
+        { id: 'wren', x: 40, y: 32, note: 'Seven terraces down to the glass.' },
+        { id: 'chapel', x: 58, y: 42, note: 'Under the east stair. Open at all hours.' },
+      ],
+    }],
     entries: entries.map((entry, index) => ({ ...entry, region: worldName, updated: now - index * 60000 })),
     inbox: [
       { id: 'idea-linnet', text: 'Draw the cabin of the Linnet. Where would @Mara Pell have slept as a child?' },

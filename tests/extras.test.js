@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { analyzeArchiveHealth } from '../loreHealth.js'
 import { buildAlmanacHtml } from '../almanac.js'
+import { createSampleWorld } from '../sampleWorld.js'
 import {
   absoluteDay,
   dayOfYear,
@@ -67,6 +68,45 @@ test('analyzeArchiveHealth detects links, orphans, stubs, unresolved mentions, a
   assert.equal(report.withQuestions.length, 1)
 })
 
+test('health resolves @ relationship targets, skips non-text profile values and counts illustrations', () => {
+  const report = analyzeArchiveHealth({ entries: [
+    { id: 'a', name: 'A', type: 'People', profile: { custom: [true, 4, { name: '@Unknown' }, '@C'] },
+      relations: [{ target: ' @B ' }], image: 'data:image/png;base64,AAAA' },
+    { id: 'b', name: 'B', image: 'idb:reach:key' },
+    { id: 'c', name: 'C' },
+  ] })
+  assert.deepEqual(report.unlinkedTargets, [])
+  assert.deepEqual(report.unresolvedMentions, [])
+  assert.equal(report.totalLinks, 2)
+  assert.equal(report.imageCount, 2)
+})
+
+test('almanac includes custom types and only resolved, escaped portraits', () => {
+  const html = buildAlmanacHtml({ entries: [
+    { id: 'a', name: 'Sea <Bell>', type: 'Relics & Icons', image: 'data:image/png;base64,AAAA' },
+    { id: 'b', name: 'Old Quay', type: 'History', image: 'idb:reach:key' },
+    { id: 'c', name: 'Pilot', type: 'People', image: 'x" onerror="oops' },
+  ] })
+  assert.match(html, /<h2>Relics &amp; Icons<\/h2>/)
+  assert.match(html, /href="#entry-a">Sea &lt;Bell&gt;<\/a>/)
+  assert.match(html, /<img [^>]*src="data:image\/png;base64,AAAA"/)
+  assert.doesNotMatch(html, /idb:| onerror="/)
+})
+
+test('almanac anchors uniquely resolve punctuation and Unicode IDs in links and chronology', () => {
+  const entries = ['ab', 'a!b', 'a_21_b', '港', '海'].map((id, i) => ({
+    id, name: `Port ${i}`, type: 'History', description: `@Port ${i}`,
+  }))
+  const html = buildAlmanacHtml({ entries })
+  const ids = [...html.matchAll(/<article class="entry" id="([^"]+)"/g)].map(match => match[1])
+  assert.equal(new Set(ids).size, entries.length)
+  ids.forEach((id, i) => {
+    assert.ok(html.includes(`href="#${id}">Port ${i}</a>`))
+    assert.ok(html.includes(`href="#${id}">@Port ${i}</a>`))
+    assert.ok(html.includes(`href="#${id}"><strong>Port ${i}</strong>`))
+  })
+})
+
 test('buildAlmanacHtml escapes HTML and links mentions safely', () => {
   const html = buildAlmanacHtml({
     entries: [
@@ -98,6 +138,35 @@ test('buildAlmanacHtml escapes HTML and links mentions safely', () => {
   assert.match(html, /Iron &lt;Crown&gt;/)
   assert.doesNotMatch(html, /<script>alert\(1\)<\/script>/)
   assert.match(html, /href="#entry-e2">\@Red Tower<\/a>/)
+})
+
+test('sample calendar matches both dated events and includes the orchard and clear-glass eras', () => {
+  const { calendar, entries } = createSampleWorld()
+  assert.deepEqual(calendar, sampleFantasyCalendar())
+  assert.equal(calendar.epochName, 'Years of the Soundings')
+  const eras = calendar.eras.map(era => era.name)
+  for (const name of ['The Orchard Years', 'The Soundings', 'The Clear-Glass Tide']) assert.ok(eras.includes(name))
+  for (const event of entries.filter(entry => entry.type === 'History')) assert.ok(eras.includes(event.era))
+  assert.ok(calendar.months.some(month => month.name === 'Pearfall' && month.days >= 14))
+  assert.notEqual(calendar.months, createSampleWorld().calendar.months)
+})
+
+test('sample chart is a portable SVG with a working scale and both landmarks pinned', () => {
+  const sample = createSampleWorld()
+  const [chart] = sample.maps
+  assert.ok(chart)
+  assert.equal(chart.scalePerWidth, 42)
+  assert.equal(chart.scaleUnit, 'leagues')
+  assert.deepEqual(chart.pins.map(pin => pin.entryId || pin.id), ['wren', 'chapel'])
+  assert.ok(chart.pins.every(pin => pin.x > 0 && pin.x < 100 && pin.y > 0 && pin.y < 100))
+  assert.notEqual(chart.pins[0], createSampleWorld().maps[0].pins[0])
+  assert.match(chart.src, /^data:image\/svg\+xml;charset=utf-8,%3Csvg/)
+  const svg = decodeURIComponent(chart.src.slice(chart.src.indexOf(',') + 1))
+  assert.match(svg, /<\/svg>$/)
+  assert.doesNotMatch(svg, /<script|<foreignObject|href="https?:/i)
+  for (const label of ['Wrenmouth', 'East stair', 'Old ferry stakes', '42 leagues', 'compass', 'rhumb', 'grain']) {
+    assert.ok(svg.includes(label), label)
+  }
 })
 
 test('calendar helpers compute year length, weekdays, and moon phases deterministically', () => {

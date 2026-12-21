@@ -12,7 +12,9 @@ function escapeHtml(value = '') {
 }
 
 function slugId(entry) {
-  return `entry-${String(entry.id).replace(/[^a-zA-Z0-9_-]/g, '')}`
+  // Escape underscores too, so a literal "_21_" cannot collide with "!".
+  const slug = String(entry.id).replace(/[^a-zA-Z0-9-]/gu, char => `_${char.codePointAt(0).toString(16)}_`)
+  return `entry-${slug}`
 }
 
 function renderInlineMentions(text, mentions) {
@@ -41,14 +43,15 @@ function renderParagraphs(text, mentions) {
 export function buildAlmanacHtml(archive, worldName = 'The World Archive') {
   const entries = archive.entries ?? []
   const mentions = makeMentions(entries)
-  const grouped = types
-    .map(type => ({
-      type,
-      items: entries
-        .filter(entry => entry.type === type)
-        .sort((a, b) => a.name.localeCompare(b.name)),
-    }))
-    .filter(group => group.items.length > 0)
+  const groups = new Map(types.map(type => [type, []]))
+  for (const entry of entries) {
+    const type = entry.type || 'Other lore'
+    if (!groups.has(type)) groups.set(type, [])
+    groups.get(type).push(entry)
+  }
+  const grouped = [...groups]
+    .filter(([, items]) => items.length)
+    .map(([type, items]) => ({ type, items: items.sort((a, b) => a.name.localeCompare(b.name)) }))
 
   const timeline = entries
     .filter(entry => entry.type === 'History' || entry.date)
@@ -108,10 +111,16 @@ export function buildAlmanacHtml(archive, worldName = 'The World Archive') {
             ? `<h4>Open questions</h4><ul>${entry.questions.map(q => `<li>${escapeHtml(q)}</li>`).join('')}</ul>`
             : ''
 
+          const image = typeof entry.image === 'string' ? entry.image.trim() : ''
+          const portrait = image && !image.startsWith('idb:')
+            ? `<img class="portrait" src="${escapeHtml(image)}" alt="${escapeHtml(entry.name)}" referrerpolicy="no-referrer">`
+            : ''
+
           return `
             <article class="entry" id="${slugId(entry)}">
               <header>
                 <h3>${escapeHtml(entry.name)}</h3>
+                ${portrait}
                 ${facts.length ? `<dl class="facts">${facts.map(([k, v]) => `<div><dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd></div>`).join('')}</dl>` : ''}
               </header>
               ${entry.description ? renderParagraphs(entry.description, mentions) : '<p class="muted">No description recorded.</p>'}
@@ -161,6 +170,7 @@ export function buildAlmanacHtml(archive, worldName = 'The World Archive') {
   .category > h2 { font-size: 2rem; font-weight: 400; border-bottom: 1px solid var(--ink); padding-bottom: .35rem; margin: 0 0 1.5rem; }
   .entry { background: var(--paper); border: 1px solid var(--rule); padding: 1.5rem 1.75rem; margin-bottom: 1.5rem; break-inside: avoid; }
   .entry h3 { margin: 0 0 .75rem; font-size: 1.55rem; font-weight: 400; }
+  .portrait { display: block; max-width: 100%; max-height: 20rem; margin: 0 auto 1rem; }
   .entry h4 { margin: 1.2rem 0 .45rem; font-size: .9rem; text-transform: uppercase; letter-spacing: .05em; font-family: system-ui, sans-serif; color: var(--muted); }
   .facts, .profile-group dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: .4rem 1.2rem; margin: 0 0 1rem; padding: .75rem 0; border-top: 1px solid var(--rule); border-bottom: 1px solid var(--rule); font-family: system-ui, sans-serif; font-size: .88rem; }
   .facts dt, .profile-group dt { color: var(--muted); font-size: .78rem; text-transform: uppercase; letter-spacing: .04em; }

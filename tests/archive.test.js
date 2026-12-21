@@ -22,6 +22,27 @@ test('mentions prefer names to aliases and the longest complete Unicode match', 
   assert.deepEqual(core.makeMentions([]).missing('@Nobody; @Elsewhere.'), ['Nobody', 'Elsewhere'])
 })
 
+test('missing mentions stop at punctuation and prose without truncating titles', () => {
+  const mentions = core.makeMentions([{ name: 'Mara Pell' }])
+  assert.deepEqual(mentions.missing('@Nowhere Town and @Mara Pell'), ['Nowhere Town'])
+  assert.deepEqual(mentions.missing('@The Chapel of Small Things’s bell rang. @Mara Pell!'), ['The Chapel of Small Things'])
+  for (const word of ['and', 'or', 'with', 'from', 'to', 'is', 'was', 'are', 'were', 'has', 'had']) {
+    assert.deepEqual(mentions.missing(`@Old Quay ${word} another town.`), ['Old Quay'])
+  }
+  for (const mark of `:()[]"'’—–`) {
+    assert.deepEqual(mentions.missing(`@Lost Bay${mark}more`), ['Lost Bay'])
+  }
+})
+
+test('portraits are optional trimmed strings; backups reject unresolved media', () => {
+  const entry = { ...port, image: ` ${legacy.map} ` }
+  assert.equal(core.parseArchiveJson(JSON.stringify({ entries: [entry] })).archive.entries[0].image, legacy.map)
+  for (const image of [' ', null, 23]) assert.ok(!('image' in core.normalizeEntry({ image })))
+  const pending = { entries: [{ ...port, image: ' idb:a:portrait ' }] }
+  assert.throws(() => core.parseArchiveJson(JSON.stringify(pending)), /image|media|portrait/i)
+  assert.throws(() => core.exportArchiveJson(pending), /image|media|portrait/i)
+})
+
 test('normalizeEntry accepts legacy text, trims lists, and normalizes character fields', () => {
   const entry = core.normalizeEntry({
     name: ' Pilot ', type: 'People', updated: '123', tags: [' sail ', 'sail', null, '', 3, 'sea'],
@@ -272,6 +293,124 @@ test('media fallback hydrates references without mutating input, scoped by world
   assert.equal(await storage.loadMediaBlob('aa:map'), legacy.map)
   await storage.deleteMediaBlob('aa:map')
   assert.equal(await storage.loadMediaBlob('aa:map'), null)
+})
+
+test('world switches see the newest queued snapshot until all media writes finish', async t => {
+  localStore(t)
+  const storage = await import('../storage.js')
+  const { id } = await storage.createWorld('Quay')
+  const first = storage.saveWorldData(id, legacy)
+  const latest = { entries: [{ ...bay, image: legacy.map }] }
+  const second = storage.saveWorldData(id, latest)
+  storage.setActiveWorldId('default')
+  assert.equal(storage.loadWorldData('default').entries.length, 0)
+  storage.setActiveWorldId(id)
+  assert.deepEqual(storage.loadWorldData(id), core.normalizeArchive(latest))
+  await first
+  assert.deepEqual(storage.loadWorldData(id), core.normalizeArchive(latest))
+  await second
+  assert.deepEqual(storage.loadWorldData(id), core.normalizeArchive(latest))
+})
+
+test('deleting a world cancels queued and late saves until its ID is created anew', async t => {
+  const store = localStore(t)
+  const storage = await import('../storage.js')
+  const { id } = await storage.createWorld('Quay')
+  const uploading = storage.saveWorldData(id, legacy)
+  const queued = storage.saveWorldData(id, { entries: [port] })
+  const deletion = storage.deleteWorld(id)
+  const late = storage.saveWorldData(id, { entries: [bay] })
+  assert.deepEqual(await Promise.all([uploading, queued, deletion, late]), [false, false, true, false])
+  assert.equal(await storage.saveWorldData(id, legacy), false)
+  assert.equal(store.getItem(`${core.storageKey}:${id}`), null)
+  assert.deepEqual(storage.listWorlds().map(world => world.id), ['default'])
+  assert.equal(storage.loadWorldData(id).entries.length, 0)
+  t.mock.method(crypto, 'randomUUID', () => id)
+  await storage.createWorld('Reborn', { entries: [port] })
+  assert.equal(storage.loadWorldData(id).entries[0].name, port.name)
+})
+
+test('hydration merges only unchanged references without restoring deleted items or overwriting edits', async () => {
+  const storage = await import('../storage.js')
+  await storage.saveMediaBlob('merge:key', legacy.map)
+  const ref = 'idb:merge:key'
+  const ids = ['keep', 'replace', 'other-key', 'remove', 'clear']
+  const original = core.normalizeArchive({
+    maps: ids.map(id => ({ id, src: ref })),
+    entries: ids.map(id => ({ id, name: id, image: ref })),
+  })
+  const loading = storage.hydrateWorldMedia(original)
+  const current = core.normalizeArchive({
+    maps: [{ id: 'keep', src: ref, name: 'New map', pins: [{ id: 'keep', x: 5, y: 9 }] },
+      { id: 'replace', src: 'new.png' }, { id: 'other-key', src: 'idb:merge:other' }],
+    entries: [{ id: 'replace', image: 'local.png' }, { id: 'keep', name: 'New name', image: ref },
+      { id: 'other-key', image: 'idb:merge:other' }, { id: 'clear' }, { id: 'new' }],
+    inbox: ['A new idea'],
+  })
+  const hydrated = await loading
+  const merged = storage.mergeHydratedMedia(current, hydrated)
+  const expected = structuredClone(current)
+  expected.maps[0].src = legacy.map
+  expected.entries[1].image = legacy.map
+  assert.deepEqual(merged, expected)
+  assert.equal(merged.map, merged.maps[0])
+  assert.equal(merged.pins, merged.map.pins)
+  assert.equal(current.map.src, ref)
+  assert.equal(current.entries[1].image, ref)
+  assert.equal(storage.mergeHydratedMedia(merged, hydrated), merged)
+  await storage.clearWorldMedia('merge')
+})
+
+// Node has no IndexedDB. Complete transactions asynchronously, just like the browser.
+function mediaStore(t) {
+  const blobs = new Map()
+  const store = {
+    put(value, key) { blobs.set(key, value); return { result: key } },
+    get(key) { return { result: blobs.get(key) } },
+    delete(key) { blobs.delete(key); return {} },
+  }
+  globalThis.indexedDB = {
+    open() {
+      const request = { result: {
+        close() {},
+        transaction() {
+          const transaction = { objectStore: () => store }
+          queueMicrotask(() => transaction.oncomplete())
+          return transaction
+        },
+      } }
+      queueMicrotask(() => request.onsuccess())
+      return request
+    },
+  }
+  t.after(() => { delete globalThis.indexedDB })
+  return blobs
+}
+
+test('maps and portraits offload, reuse hydrated keys, and clean up removed blobs', async t => {
+  localStore(t)
+  const blobs = mediaStore(t)
+  const storage = await import('../storage.js')
+  const portrait = 'data:image/png;base64,BBBB'
+  const raw = { ...legacy, entries: [{ ...port, image: portrait }, { ...bay, image: 'remote.png' }] }
+  const { id } = await storage.createWorld('Reach', raw)
+  const disk = storage.loadWorldData(id)
+  for (const [ref, source] of [[disk.map.src, legacy.map], [disk.entries[0].image, portrait]]) {
+    assert.match(ref, new RegExp(`^idb:${id}:[0-9a-f-]{36}$`))
+    assert.equal(blobs.get(ref.slice(4)), source)
+  }
+  assert.equal(blobs.size, 2)
+  assert.equal(disk.entries[1].image, 'remote.png')
+  const hydrated = await storage.hydrateWorldMedia(disk)
+  assert.deepEqual(hydrated, core.normalizeArchive(raw))
+  const merged = storage.mergeHydratedMedia(disk, hydrated)
+  await storage.saveWorldData(id, { ...merged, inbox: ['Another idea'] })
+  assert.equal(storage.loadWorldData(id).entries[0].image, disk.entries[0].image)
+  assert.equal(storage.loadWorldData(id).map.src, disk.map.src)
+  await storage.saveWorldData(id, { ...merged, entries: [port] })
+  assert.deepEqual([...blobs.keys()], [disk.map.src.slice(4)])
+  await storage.saveWorldData(id, { entries: [] })
+  assert.equal(blobs.size, 0)
 })
 
 test('quota errors preserve the last durable save and make the latest edit available for this session', async t => {
