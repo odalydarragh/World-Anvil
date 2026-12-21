@@ -13,6 +13,7 @@ export default function CalendarView({ calendar: rawCalendar, onSave, onJumpEra,
   const calendar = useMemo(() => normalizeCalendar(rawCalendar), [rawCalendar])
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState(calendar)
+  const [weekdaysText, setWeekdaysText] = useState(() => calendar.weekdays.join(', '))
   const [calcYear, setCalcYear] = useState(1)
   const [calcMonth, setCalcMonth] = useState(0)
   const [calcDay, setCalcDay] = useState(1)
@@ -29,7 +30,9 @@ export default function CalendarView({ calendar: rawCalendar, onSave, onJumpEra,
   const moonPhases = activeMonth ? calendar.moons.map(moon => moonPhaseForDay(moon, totalDay)) : []
 
   function startEdit() {
-    setDraft(normalizeCalendar(calendar))
+    const normalized = normalizeCalendar(calendar)
+    setDraft(normalized)
+    setWeekdaysText(normalized.weekdays.join(', '))
     setEditing(true)
   }
 
@@ -37,12 +40,16 @@ export default function CalendarView({ calendar: rawCalendar, onSave, onJumpEra,
     const sample = sampleFantasyCalendar()
     onSave(sample)
     setDraft(sample)
+    setWeekdaysText(sample.weekdays.join(', '))
     setEditing(false)
   }
 
   function saveDraft(event) {
     event.preventDefault()
-    onSave(normalizeCalendar(draft))
+    onSave(normalizeCalendar({
+      ...draft,
+      weekdays: weekdaysText.split(',').map(s => s.trim()).filter(Boolean),
+    }))
     setEditing(false)
   }
 
@@ -95,11 +102,8 @@ export default function CalendarView({ calendar: rawCalendar, onSave, onJumpEra,
             <label className="wide">
               Weekdays (comma-separated)
               <input
-                value={draft.weekdays.join(', ')}
-                onChange={event => setDraft({
-                  ...draft,
-                  weekdays: event.target.value.split(',').map(s => s.trim()),
-                })}
+                value={weekdaysText}
+                onChange={event => setWeekdaysText(event.target.value)}
                 placeholder="e.g. Tideday, Keelday, Glassday, Wickday, Saltday, Restday"
               />
             </label>
@@ -260,7 +264,7 @@ export default function CalendarView({ calendar: rawCalendar, onSave, onJumpEra,
                       }} />
                   </label>
                 </div>
-                <div className="almanac-readout">
+                <div className="almanac-readout" role="status" aria-live="polite">
                   <p className="almanac-date">
                     {weekday && `${weekday}, `}{safeDay} {activeMonth.name}, Year {calcYear}{calendar.epochName && ` ${calendar.epochName}`}
                   </p>
@@ -289,6 +293,7 @@ export default function CalendarView({ calendar: rawCalendar, onSave, onJumpEra,
               <div className="month-grid">
                 {calendar.months.map((month, index) => (
                   <button type="button" className={`month-card${index === safeMonthIdx ? ' active' : ''}`}
+                    aria-pressed={index === safeMonthIdx}
                     key={month.id} onClick={() => setCalcMonth(index)}>
                     <span className="eyebrow">Month {index + 1}{month.season && ` · ${month.season}`}</span>
                     <strong>{month.name}</strong>

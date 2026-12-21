@@ -66,10 +66,14 @@ export function parseBlocks(text = '') {
     const paragraph = []
     while (index < lines.length && lines[index].trim() !== ''
       && !SECRET_OPEN.test(lines[index].trim())
-      && !/^###\s+/.test(lines[index])
+      && !/^###\s+\S/.test(lines[index])
       && !/^>\s?/.test(lines[index])
       && !/^[-*]\s+/.test(lines[index])
       && !SECRET_CLOSE.test(lines[index].trim())) {
+      paragraph.push(lines[index])
+      index++
+    }
+    if (!paragraph.length) {
       paragraph.push(lines[index])
       index++
     }
