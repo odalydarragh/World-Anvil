@@ -13,6 +13,14 @@ const shapeForType = {
   'Politics and law': 'weapon',
 }
 
+const typeForShape = new Map([
+  ['person', 'People'], ['place', 'Places and landscape'], ['faction', 'Factions'], ['event', 'History'],
+])
+
+export function archiveEntryDraft({ label, shape }) {
+  return { name: label, type: typeForShape.get(shape) ?? 'Other lore' }
+}
+
 export function freeSlots(nodes) {
   const left = 96
   const top = 76

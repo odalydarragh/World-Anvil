@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { layoutGraph } from '../graphLayout.js'
+import { GRAPH_HEIGHT, GRAPH_WIDTH, layoutGraph } from '../graphLayout.js'
+import { createSampleWorld } from '../sampleWorld.js'
 
 const makeNodes = count => Array.from({ length: count }, (_, i) => ({ id: `n${i}`, label: `Node ${i}`, x: 90, y: 80 }))
 const edge = (a, b) => ({ from: `n${a}`, to: `n${b}` })
@@ -10,11 +11,20 @@ function assertFits({ nodes, width, height }) {
     assert.ok(node.x >= 90 && node.x <= width - 90, `horizontal bounds: ${node.id}`)
     assert.ok(node.y >= 53 && node.y <= height - 53, `vertical bounds: ${node.id}`)
     for (const other of nodes.slice(0, i)) {
-      assert.ok(Math.abs(other.x - node.x) >= 164 || Math.abs(other.y - node.y) >= 78,
+      assert.ok(Math.abs(other.x - node.x) >= 180 || Math.abs(other.y - node.y) >= 95,
         `${other.id} touches ${node.id}`)
     }
   }
 }
+
+test('gives every Glass-Tide Reach card breathing room within the original board', () => {
+  const { graph } = createSampleWorld()
+  assert.equal(graph.nodes.length, 8)
+  const result = layoutGraph(graph)
+  assert.equal(result.width, GRAPH_WIDTH)
+  assert.equal(result.height, GRAPH_HEIGHT)
+  assertFits(result)
+})
 
 test('lays out coincident nodes deterministically without mutating graph data', () => {
   const graph = { nodes: makeNodes(10), edges: Array.from({ length: 9 }, (_, i) => edge(i, i + 1)) }
@@ -41,7 +51,8 @@ test('uses a compact fallback and grows the board for a large dense component', 
   const edges = nodes.flatMap((_, a) => nodes.slice(a + 1).map((_, b) => edge(a, a + b + 1)))
   const result = layoutGraph({ nodes, edges }, { width: 540, height: 330 })
   assert.equal(result.width, 540)
-  assert.ok(result.height > 330 && result.height < 5000)
+  // The available center-to-center width fits two cards at 205px spacing.
+  assert.ok(result.height > 330 && result.height <= 106 + 69 * 115)
   assertFits(result)
 })
 

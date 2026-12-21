@@ -1,10 +1,13 @@
 // Coordinates are card centers, in paper pixels (independent of camera zoom).
 export const GRAPH_WIDTH = 960
 export const GRAPH_HEIGHT = 640
+export const NODE_WIDTH = 156
+export const NODE_HEIGHT = 58
 export const NODE_MARGIN_X = 90
 export const NODE_MARGIN_Y = 53
-const gapX = 168
-const gapY = 82
+const gapX = NODE_WIDTH + 49
+const gapY = NODE_HEIGHT + 57
+const springLength = 240
 const componentGap = 32
 
 function connectedGroups(nodes, edges) {
@@ -58,13 +61,28 @@ function radial(ids, radius) {
   })
 }
 
-function hasRoom(group, maxWidth) {
-  return group.width <= maxWidth && group.points.every(({ x, y }, i, points) => {
-    for (let j = 0; j < i; j++) {
-      if (Math.abs(points[j].x - x) < gapX - 1 && Math.abs(points[j].y - y) < gapY - 1) return false
+function collisions(points, padding, separate) {
+  let found = false
+  for (let i = 0; i < points.length; i++) {
+    const a = points[i]
+    for (let j = i + 1; j < points.length; j++) {
+      const b = points[j]
+      const x = b.x - a.x
+      const y = b.y - a.y
+      const overlapX = gapX + padding - Math.abs(x)
+      const overlapY = gapY + padding - Math.abs(y)
+      if (overlapX <= 0 || overlapY <= 0) continue
+      found = true
+      if (!separate) return true
+      if (overlapX <= overlapY) separate(a, b, (Math.sign(x) || 1) * overlapX, 0)
+      else separate(a, b, 0, (Math.sign(y) || 1) * overlapY)
     }
-    return true
-  })
+  }
+  return found
+}
+
+function hasRoom(group, maxWidth) {
+  return group.width <= maxWidth && !collisions(group.points, 0)
 }
 
 function fallback(ids, maxWidth) {
@@ -84,13 +102,13 @@ function arrange(ids, adjacency, maxWidth) {
   if (ids.length < 2) return normalize([{ id: ids[0], x: 0, y: 0 }])
   // Bound the quadratic solver's cost for large imports; the fallback still preserves all nodes.
   if (ids.length > 72) return fallback(ids, maxWidth)
-  const points = radial(ids, Math.max(100, Math.sqrt(ids.length) * 62))
+  const points = radial(ids, Math.max(springLength / 2, Math.sqrt(ids.length) * 82))
   const links = points.flatMap((point, i) => points.slice(i + 1)
     .filter(peer => adjacency.get(point.id).has(peer.id)).map(peer => [point, peer]))
   for (let step = 0; step < 72; step++) {
     for (const point of points) {
-      point.dx = -.012 * point.x
-      point.dy = -.012 * point.y
+      point.dx = -.009 * point.x
+      point.dy = -.009 * point.y
     }
     for (let i = 0; i < points.length; i++) {
       const a = points[i]
@@ -104,26 +122,19 @@ function arrange(ids, adjacency, maxWidth) {
         a.dy -= y / distance * repel
         b.dx += x / distance * repel
         b.dy += y / distance * repel
-        // Give the rectangular cards more side-to-side clearance than top-to-bottom.
-        const overlapX = gapX + 4 - Math.abs(x)
-        const overlapY = gapY + 4 - Math.abs(y)
-        if (overlapX > 0 && overlapY > 0) {
-          if (overlapX <= overlapY) {
-            a.dx -= Math.sign(x) * overlapX * .46
-            b.dx += Math.sign(x) * overlapX * .46
-          } else {
-            const push = (Math.sign(y) || 1) * overlapY * .46
-            a.dy -= push
-            b.dy += push
-          }
-        }
       }
     }
+    collisions(points, 12, (a, b, x, y) => {
+      a.dx -= x * .7
+      a.dy -= y * .7
+      b.dx += x * .7
+      b.dy += y * .7
+    })
     for (const [a, b] of links) {
       const x = b.x - a.x
       const y = b.y - a.y
       const distance = Math.hypot(x, y) || 1
-      const spring = (distance - 164) * .052 / distance
+      const spring = (distance - springLength) * .08 / distance
       a.dx += x * spring
       a.dy += y * spring
       b.dx -= x * spring
@@ -134,6 +145,15 @@ function arrange(ids, adjacency, maxWidth) {
       point.x += Math.max(-limit, Math.min(limit, point.dx))
       point.y += Math.max(-limit, Math.min(limit, point.dy))
     }
+  }
+  // Springs can still pull boxes together. Separate them without forces before packing.
+  for (let pass = 0; pass < 24; pass++) {
+    if (!collisions(points, 2, (a, b, x, y) => {
+      a.x -= x / 2
+      a.y -= y / 2
+      b.x += x / 2
+      b.y += y / 2
+    })) break
   }
   const result = normalize(points)
   return hasRoom(result, maxWidth) ? result : fallback(ids, maxWidth)

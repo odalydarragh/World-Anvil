@@ -1,7 +1,7 @@
-import React, { useEffect, useEffectEvent, useId, useMemo, useRef, useState } from 'react'
-import { freeSlots, syncArchive } from './graphArchive.js'
+import React, { useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { archiveEntryDraft, freeSlots, syncArchive } from './graphArchive.js'
 import { arrowPath, drawEdges, edgeInk, graphBounds, graphSvg, linkedGlyph, selectedInk, symbols } from './graphArtwork.js'
-import { GRAPH_HEIGHT, GRAPH_WIDTH, NODE_MARGIN_X, NODE_MARGIN_Y, layoutGraph } from './graphLayout.js'
+import { GRAPH_HEIGHT, GRAPH_WIDTH, NODE_HEIGHT, NODE_MARGIN_X, NODE_MARGIN_Y, NODE_WIDTH, layoutGraph } from './graphLayout.js'
 import './graph.css'
 
 const board = { width: GRAPH_WIDTH, height: GRAPH_HEIGHT }
@@ -9,8 +9,9 @@ const emptyGraph = { nodes: [], edges: [] }
 const moves = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }
 const shapeDragType = 'application/x-archive-shape'
 const grid = 24
-const minZoom = .04
+const minZoom = .25
 const maxZoom = 1.8
+const defaultView = { x: 0, y: 0, scale: 1 }
 const interactive = 'button, input, select, textarea, a, [contenteditable]:not([contenteditable="false"])'
 const editing = 'input, select, textarea, [contenteditable]:not([contenteditable="false"])'
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value))
@@ -104,9 +105,43 @@ function GraphLink({ item, entries, openEntry }) {
   )
 }
 
-function GraphInspector({ selection, nodes, entries, openEntry, save, close }) {
+function GraphInspector({ id, selection, nodes, entries, openEntry, onQuickCreateEntry, save, close }) {
   const { item, kind } = selection
   const isNode = kind === 'node'
+  const entry = isNode && entries.find(entry => entry.id === item.entryId)
+  const title = useId()
+  const entrySelect = useRef(null)
+  const focusCreatedLink = useRef(false)
+  const creating = useRef(false)
+  const [pending, setPending] = useState(false)
+  const [error, setError] = useState('')
+
+  useLayoutEffect(() => {
+    if (item.entryId && focusCreatedLink.current) {
+      focusCreatedLink.current = false
+      entrySelect.current?.focus()
+    }
+  }, [item.entryId])
+
+  async function create(event) {
+    if (creating.current) return
+    const button = event.currentTarget
+    creating.current = true
+    setPending(true)
+    setError('')
+    try {
+      const created = await onQuickCreateEntry(archiveEntryDraft(item))
+      const entryId = typeof created === 'string' ? created : created?.id
+      if (typeof entryId !== 'string' || !entryId) throw new Error('No entry was created')
+      focusCreatedLink.current = document.activeElement === button
+      save({ entryId }, { kind, id: item.id }, current => !current.entryId)
+    } catch {
+      setError('Could not create an archive entry. Try again.')
+    } finally {
+      creating.current = false
+      setPending(false)
+    }
+  }
 
   function submit(event) {
     event.preventDefault()
@@ -124,9 +159,15 @@ function GraphInspector({ selection, nodes, entries, openEntry, save, close }) {
   }
 
   return (
-    <form className="graph-inspector" onSubmit={submit}>
+    <form id={id} className="graph-inspector" aria-labelledby={title} onSubmit={submit}
+      onKeyDown={event => {
+        if (event.key !== 'Escape') return
+        event.preventDefault()
+        event.stopPropagation()
+        close()
+      }}>
       <div className="graph-inspector-heading">
-        <h2>{isNode ? 'Node properties' : 'Connection properties'}</h2>
+        <h2 id={title}>{isNode ? 'Node properties' : 'Connection properties'}</h2>
         <GraphTool icon="close" label="Close properties" onClick={close} />
       </div>
       {!isNode && <p>{nodes.get(item.from)?.label} {item.direction === 'bidirectional' ? '↔'
@@ -143,10 +184,23 @@ function GraphInspector({ selection, nodes, entries, openEntry, save, close }) {
           <option value="undirected">Undirected</option>
         </select></label>
       </>}
-      <label>Archive entry<select name="entry" defaultValue={item.entryId}>
+      <label>Archive entry<select ref={entrySelect} name="entry" key={item.entryId} defaultValue={item.entryId}>
         <option value="">None</option>
         {entries.map(entry => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
       </select></label>
+      {entry && <div className="graph-entry-peek">
+        <strong>{entry.name}</strong>
+        <div className="graph-entry-badges">
+          {[entry.type, entry.status].filter(Boolean).map((text, index) => <span key={index}>{text}</span>)}
+        </div>
+        <p>{entry.description?.trim() || entry.notes?.trim() || 'No lore recorded yet.'}</p>
+      </div>}
+      {isNode && !item.entryId && onQuickCreateEntry && <>
+        <button type="button" className="btn" aria-disabled={pending} onClick={create}>
+          {pending ? 'Creating archive entry…' : '+ Create archive entry'}
+        </button>
+        {error && <p role="alert">{error}</p>}
+      </>}
       <label>Web link<input type="url" name="url" defaultValue={item.url} placeholder="https://"
         onInput={event => event.currentTarget.setCustomValidity('')} /></label>
       <button className="btn primary">Apply properties</button>
@@ -259,7 +313,8 @@ function NodeSearch({ nodes, jump }) {
   </form>
 }
 
-export default function Graph({ graph = emptyGraph, entries, openEntry, update: updateGraph }) {
+export default function Graph({ graph = emptyGraph, entries, openEntry, update: updateGraph,
+  focusEntryId, focusRequestKey, onQuickCreateEntry }) {
   const [selected, setSelected] = useState(null)
   const [connecting, setConnecting] = useState(null)
   const [placing, setPlacing] = useState(null)
@@ -270,7 +325,7 @@ export default function Graph({ graph = emptyGraph, entries, openEntry, update: 
   const [wire, setWire] = useState(null)
   const [panning, setPanning] = useState(false)
   const [view, setView] = useState(null)
-  const [size, setSize] = useState(board)
+  const [size, setSize] = useState({ width: 0, height: 0 })
   const [dragging, setDragging] = useState(null)
   const [snap, setSnap] = useState(false)
   const [archiveOpen, setArchiveOpen] = useState(false)
@@ -285,10 +340,16 @@ export default function Graph({ graph = emptyGraph, entries, openEntry, update: 
   const ignoreClick = useRef(null)
   const viewport = useRef(null)
   const page = useRef(null)
+  const propertiesButton = useRef(null)
+  const initialized = useRef(false)
+  const handledFocus = useRef(null)
+  const mounted = useRef(false)
   const history = useRef({ undo: [], redo: [] })
   const markerId = useId()
-  const defaultView = { x: 0, y: 0, scale: Math.min(1, Math.max(.78, size.width / board.width)) }
-  const camera = view ?? defaultView
+  const inspectorId = useId()
+  // Store offsets from the viewport center so resizing keeps the same point in view.
+  const centerCamera = value => value ? { ...value, x: value.x + size.width / 2, y: value.y + size.height / 2 } : defaultView
+  const camera = centerCamera(view)
   const { scale } = camera
   const panMode = hand || space
   const nodes = useMemo(() => new Map(graph.nodes.map(node => [
@@ -299,6 +360,7 @@ export default function Graph({ graph = emptyGraph, entries, openEntry, update: 
   const validEntryIds = useMemo(() => new Set(entries.map(entry => entry.id)), [entries])
   const inspected = selected?.kind === 'node' ? nodes.get(selected.id) : graph.edges.find(edge => edge.id === selected?.id)
   const selection = inspected && { kind: selected.kind, item: inspected }
+  const inspectorOpen = Boolean(selection && properties)
   const hasEntry = selection?.item.entryId && validEntryIds.has(selection.item.entryId)
   const focusedNode = focusNeighbors && selection?.kind === 'node' ? selection.item.id : null
   const neighbors = new Set(focusedNode ? [focusedNode] : [])
@@ -307,12 +369,38 @@ export default function Graph({ graph = emptyGraph, entries, openEntry, update: 
     if (to === focusedNode) neighbors.add(from)
   }
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    mounted.current = true
     const observer = new ResizeObserver(([{ contentRect }]) =>
       setSize({ width: contentRect.width, height: contentRect.height }))
     observer.observe(viewport.current)
-    return () => observer.disconnect()
+    return () => {
+      mounted.current = false
+      observer.disconnect()
+    }
   }, [])
+
+  useLayoutEffect(() => {
+    if (inspectorOpen) page.current.querySelector('.graph-inspector button')?.focus()
+  }, [inspectorOpen])
+
+  const applyInitialView = useEffectEvent((node, initial) => {
+    if (node) jump(node)
+    else if (initial && window.matchMedia('(max-width: 760px)').matches) fit(graph, false)
+  })
+
+  useLayoutEffect(() => {
+    if (!size.width || !size.height) return
+    const initial = !initialized.current && graph.nodes.length > 0
+    initialized.current = true
+    if (!focusEntryId) handledFocus.current = null
+    const previous = handledFocus.current
+    const requested = focusEntryId && (!previous || previous.id !== focusEntryId ||
+      !Object.is(previous.key, focusRequestKey))
+    const node = requested && graph.nodes.find(node => node.entryId === focusEntryId)
+    if (node) handledFocus.current = { id: focusEntryId, key: focusRequestKey }
+    if (node || initial) applyInitialView(node, initial)
+  }, [size.width, size.height, graph.nodes, focusEntryId, focusRequestKey])
 
   const wheel = useEffectEvent(event => {
     if (!event.deltaY || event.target.closest(editing)) return
@@ -381,6 +469,7 @@ export default function Graph({ graph = emptyGraph, entries, openEntry, update: 
     const reverse = direction === 'undo' ? 'redo' : 'undo'
     history.current[reverse].push(graph)
     setSelected(null)
+    setProperties(false)
     setRenaming(null)
     setWire(null)
     setNotice('')
@@ -519,7 +608,7 @@ export default function Graph({ graph = emptyGraph, entries, openEntry, update: 
       setPanning(true)
     }
     const magnification = gesture.camera.scale
-    setView({
+    setCamera({
       x: clamp(gesture.camera.x + dx, size.width / 2 - board.width * magnification, size.width / 2),
       y: clamp(gesture.camera.y + dy, size.height / 2 - height * magnification, size.height / 2),
       scale: magnification,
@@ -539,21 +628,27 @@ export default function Graph({ graph = emptyGraph, entries, openEntry, update: 
     return { x: rect.left - paper.left, y: rect.top - paper.top, scale: rect.width / board.width || scale }
   }
 
+  function setCamera(value) {
+    setView({ ...value, x: value.x - size.width / 2, y: value.y - size.height / 2 })
+  }
+
   function magnify(factor, anchor = { x: size.width / 2, y: size.height / 2 }) {
     const rendered = camera.travel && renderedCamera()
     setView(previous => {
-      const current = previous?.travel && rendered ? rendered : previous ?? defaultView
-      const next = clamp(current.scale * factor, Math.min(minZoom, current.scale), maxZoom)
+      const current = previous?.travel && rendered ? rendered : centerCamera(previous)
+      // Exact Fit may show a very large graph below the manual zoom floor.
+      if (factor < 1 && current.scale <= minZoom) return previous
+      const next = clamp(current.scale * factor, minZoom, maxZoom)
       const ratio = next / current.scale
       return {
-        x: anchor.x - (anchor.x - current.x) * ratio,
-        y: anchor.y - (anchor.y - current.y) * ratio,
+        x: anchor.x - (anchor.x - current.x) * ratio - size.width / 2,
+        y: anchor.y - (anchor.y - current.y) * ratio - size.height / 2,
         scale: next,
       }
     })
   }
 
-  function fit(target = graph) {
+  function fit(target = graph, travel = true) {
     const drawn = target === graph ? edges : drawEdges(target.edges,
       new Map(target.nodes.map(node => [node.id, node])), boardHeight(target.nodes))
     const bounds = graphBounds(target.nodes, drawn)
@@ -562,10 +657,10 @@ export default function Graph({ graph = emptyGraph, entries, openEntry, update: 
     const next = Math.min(1.25, (size.width - 2 * margin) / (bounds.right - bounds.left),
       (size.height - 2 * margin) / (bounds.bottom - bounds.top))
     if (next <= 0) return
-    setView({
+    setCamera({
       x: size.width / 2 - (bounds.left + bounds.right) / 2 * next,
       y: size.height / 2 - (bounds.top + bounds.bottom) / 2 * next,
-      scale: next, travel: true,
+      scale: next, travel,
     })
   }
 
@@ -574,16 +669,16 @@ export default function Graph({ graph = emptyGraph, entries, openEntry, update: 
     setRenaming(null)
     setSelected({ kind: 'node', id: node.id })
     const next = Math.max(scale, Math.min(1, size.width / 330))
-    setView({ x: size.width / 2 - node.x * next, y: size.height / 2 - node.y * next, scale: next, travel: true })
+    setCamera({ x: size.width / 2 - node.x * next, y: size.height / 2 - node.y * next, scale: next, travel: true })
   }
 
   function reveal(position) {
     const x = position.x * scale + camera.x
     const y = position.y * scale + camera.y
-    const margin = { x: Math.min(size.width / 2, 96 * scale), y: Math.min(size.height / 2, 52 * scale) }
+    const margin = { x: Math.min(size.width / 2, (NODE_WIDTH / 2 + 18) * scale), y: Math.min(size.height / 2, 52 * scale) }
     const dx = Math.max(margin.x - x, 0) - Math.max(x - (size.width - margin.x), 0)
     const dy = Math.max(margin.y - y, 0) - Math.max(y - (size.height - margin.y), 0)
-    if (dx || dy) setView({ x: camera.x + dx, y: camera.y + dy, scale })
+    if (dx || dy) setCamera({ x: camera.x + dx, y: camera.y + dy, scale })
   }
 
   function updateNode(id, position) {
@@ -624,16 +719,22 @@ export default function Graph({ graph = emptyGraph, entries, openEntry, update: 
     }
   }
 
-  function save(changes, target = selected) {
+  function save(changes, target = selected, canSave = () => true) {
+    if (!mounted.current) return
     const list = target.kind === 'node' ? 'nodes' : 'edges'
-    update(previous => ({ ...previous, [list]: previous[list].map(item =>
-      item.id === target.id ? { ...item, ...changes } : item) }))
+    update(previous => {
+      const current = previous[list].find(item => item.id === target.id)
+      return !current || !canSave(current) ? previous : { ...previous, [list]: previous[list].map(item =>
+        item === current ? { ...item, ...changes } : item) }
+    })
   }
 
   function renderLabel(kind, item, position) {
     function focusItem() {
       requestAnimationFrame(() => {
-        boardRef.current?.querySelector(`[data-item-id="${CSS.escape(item.id)}"]`)?.focus({ preventScroll: true })
+        if (document.activeElement === document.body) {
+          boardRef.current?.querySelector(`[data-item-id="${CSS.escape(item.id)}"]`)?.focus({ preventScroll: true })
+        }
       })
     }
     return renaming === item.id && <InlineLabel key={item.id} item={item} position={position}
@@ -656,6 +757,7 @@ export default function Graph({ graph = emptyGraph, entries, openEntry, update: 
       edges: previous.edges.filter(edge => isNode ? edge.from !== id && edge.to !== id : edge.id !== id),
     }))
     setSelected(null)
+    setProperties(false)
     setConnecting(null)
     setRenaming(null)
     setNotice(isNode ? 'Node deleted.' : 'Connection deleted.')
@@ -666,6 +768,11 @@ export default function Graph({ graph = emptyGraph, entries, openEntry, update: 
     setPlacing(null)
     setConnecting(null)
     setHand(false)
+  }
+
+  function closeProperties() {
+    setProperties(false)
+    propertiesButton.current?.focus()
   }
 
   const hint = placing ? `Click the canvas to place a ${symbols[placing][0].toLowerCase()}.`
@@ -702,7 +809,7 @@ export default function Graph({ graph = emptyGraph, entries, openEntry, update: 
             disabled={!nodes.size} onClick={() => fit()} />
         </div>
       </header>
-      <div className="graph-layout">
+      <div className="graph-layout" data-inspecting={inspectorOpen || undefined}>
         <div className="graph-workbench">
           <div className="graph-tool-group" role="group" aria-label="Graph actions">
             <GraphTool label="From archive" icon="plus" aria-haspopup="dialog"
@@ -737,7 +844,26 @@ export default function Graph({ graph = emptyGraph, entries, openEntry, update: 
             </button>
           ))}
         </aside>
-        <div className="graph-desk">
+        <div className="graph-context">
+          <p role="status">{hint || notice}</p>
+          {selection && <div className="graph-tool-group graph-selection-tools" role="group" aria-label="Selected item tools">
+            {hasEntry && <GraphTool icon="linked" label="Open entry"
+              onClick={() => openEntry(selection.item.entryId)}>Open entry</GraphTool>}
+            {selected.kind === 'node' && <GraphTool icon="focus" label="Focus neighbors" aria-pressed={focusNeighbors}
+              onClick={() => setFocusNeighbors(!focusNeighbors)}>Focus neighbors</GraphTool>}
+            <GraphTool icon="rename" label="Rename" onClick={() => {
+              const position = selected.kind === 'node' ? inspected : edges.find(({ edge }) => edge.id === selected.id)
+              if (position) reveal(position)
+              setRenaming(selected.id)
+            }}>Rename</GraphTool>
+            <GraphTool ref={propertiesButton} icon="properties" label="Properties" aria-expanded={inspectorOpen}
+              aria-controls={inspectorOpen ? inspectorId : undefined}
+              onClick={() => inspectorOpen ? closeProperties() : setProperties(true)}>Properties</GraphTool>
+            <GraphTool icon="delete" label={selected.kind === 'node' ? 'Delete node' : 'Delete connection'}
+              aria-keyshortcuts="Delete Backspace" className="graph-delete" onClick={remove} />
+          </div>}
+        </div>
+        <div className="graph-desk" style={{ '--node-width': `${NODE_WIDTH}px`, '--node-height': `${NODE_HEIGHT}px` }}>
           <img className="graph-scene" src={`${import.meta.env.BASE_URL}archive-desk.webp`}
             width="1500" height="1000" alt="" draggable={false} />
           <div className="graph-canvas" ref={viewport} tabIndex={0} role="region" aria-label="Graph canvas"
@@ -752,7 +878,7 @@ export default function Graph({ graph = emptyGraph, entries, openEntry, update: 
               if (suppressClick.current) return
               if (event.target.closest(interactive) || panMode) return
               if (placing) addNode(placing, point(event))
-              else { setSelected(null); setConnecting(null); setNotice('') }
+              else { setSelected(null); setProperties(false); setConnecting(null); setNotice('') }
             }}
             onDoubleClick={event => {
               if (suppressClick.current || panMode || placing || connecting || event.target.closest(interactive)) return
@@ -790,7 +916,7 @@ export default function Graph({ graph = emptyGraph, entries, openEntry, update: 
                       markerEnd={arrowEnd ? arrow : undefined} strokeDasharray={dashed ? '7 5' : undefined}
                       data-dim={dimEdge(edge) || undefined} className={active ? 'active' : undefined} />
                   })}
-                  {wireSource && <path className="graph-wire" d={`M${wireSource.x + 72},${wireSource.y} L${wire.x},${wire.y}`} />}
+                  {wireSource && <path className="graph-wire" d={`M${wireSource.x + NODE_WIDTH / 2},${wireSource.y} L${wire.x},${wire.y}`} />}
                 </svg>
                 {edges.map(({ edge, x, y }) => (
                   <React.Fragment key={edge.id}>
@@ -849,23 +975,10 @@ export default function Graph({ graph = emptyGraph, entries, openEntry, update: 
               </div>
           </div>
         </div>
-        {selection && properties && <GraphInspector key={selection.item.id} selection={selection} nodes={nodes}
-          entries={entries} openEntry={openEntry} save={save} close={() => setProperties(false)} />}
+        {inspectorOpen && <GraphInspector id={inspectorId} key={`${selection.kind}:${selection.item.id}`}
+          selection={selection} nodes={nodes} entries={entries} openEntry={openEntry}
+          onQuickCreateEntry={onQuickCreateEntry} save={save} close={closeProperties} />}
       </div>
-      <footer className="graph-context">
-        <p role="status">{hint || notice}</p>
-        {selection && <div className="graph-tool-group graph-selection-tools" role="group" aria-label="Selected item tools">
-          {hasEntry && <GraphTool icon="linked" label="Open entry"
-            onClick={() => openEntry(selection.item.entryId)}>Open entry</GraphTool>}
-          {selected.kind === 'node' && <GraphTool icon="focus" label="Focus neighbors" aria-pressed={focusNeighbors}
-            onClick={() => setFocusNeighbors(!focusNeighbors)}>Focus neighbors</GraphTool>}
-          <GraphTool icon="rename" label="Rename" onClick={() => setRenaming(selected.id)}>Rename</GraphTool>
-          <GraphTool icon="properties" label="Properties" aria-expanded={properties}
-            onClick={() => setProperties(!properties)}>Properties</GraphTool>
-          <GraphTool icon="delete" label={selected.kind === 'node' ? 'Delete node' : 'Delete connection'}
-            aria-keyshortcuts="Delete Backspace" className="graph-delete" onClick={remove} />
-        </div>}
-      </footer>
       {archiveOpen && <ArchivePicker entries={entries} graph={graph} apply={importArchive} close={() => setArchiveOpen(false)} />}
     </div>
   )
