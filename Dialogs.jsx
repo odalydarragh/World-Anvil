@@ -1,8 +1,10 @@
-import React, { useLayoutEffect, useMemo, useRef, useState } from 'react'
+import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { types } from './data'
-import { statuses } from './archive'
+import { makeMentions, statuses } from './archive'
 import { characterGroups, characterSections } from './character'
 import { randomPrompt } from './prompts.js'
+import { mentionContext } from './mention.js'
+import { RichText } from './markdown.jsx'
 
 function Dialog({ id, title, onClose, children }) {
   const ref = useRef(null)
@@ -14,14 +16,22 @@ function Dialog({ id, title, onClose, children }) {
   }, [])
 
   return (
-    <dialog id={id} ref={ref} aria-labelledby={`${id}-title`} onClose={onClose}>
+    <dialog
+      id={id}
+      ref={ref}
+      aria-labelledby={`${id}-title`}
+      onClose={onClose}
+      onClick={event => {
+        if (event.target === event.currentTarget) onClose()
+      }}
+    >
       <h2 id={`${id}-title`}>{title}</h2>
       {children}
     </dialog>
   )
 }
 
-function EntryList({ title, itemName, addLabel, columns, initial = [], apiRef }) {
+function EntryList({ title, itemName, addLabel, columns, initial = [], apiRef, onStructureChange }) {
   const [rows, setRows] = useState(() => initial.map((values, id) => ({ values, id })))
   const nextId = useRef(initial.length)
   const addButton = useRef(null)
@@ -29,6 +39,7 @@ function EntryList({ title, itemName, addLabel, columns, initial = [], apiRef })
   function add(values = {}) {
     const id = nextId.current++
     setRows(previous => [...previous, { id, values, focus: true }])
+    onStructureChange?.()
   }
 
   if (apiRef) apiRef.current = { add }
@@ -44,7 +55,11 @@ function EntryList({ title, itemName, addLabel, columns, initial = [], apiRef })
             </label>
           ))}
           <button type="button" className="btn" aria-label={`Remove ${itemName} ${index + 1}`}
-            onClick={() => { setRows(previous => previous.filter(row => row.id !== id)); addButton.current.focus() }}>
+            onClick={() => {
+              setRows(previous => previous.filter(row => row.id !== id))
+              onStructureChange?.()
+              addButton.current.focus()
+            }}>
             Remove
           </button>
         </div>
@@ -94,92 +109,122 @@ function wordCount(text = '') {
   return trimmed.split(/\s+/).length
 }
 
-function mentionContext(value, caret) {
-  const before = value.slice(0, caret)
-  const match = /(^|[\s([(])@([^@\n]*)$/.exec(before)
-  if (!match) return null
-  return {
-    query: match[2],
-    start: before.length - match[2].length - 1,
-    end: caret,
-  }
-}
-
-function MentionTextarea({ name, label, value, onChange, entries, className, style, placeholder }) {
+function MentionTextarea({ name, label, value, onChange, entries, className, style, placeholder, inputLabel }) {
   const ref = useRef(null)
-  const [open, setOpen] = useState(false)
+  const listId = useId()
+  const [caret, setCaret] = useState(0)
   const [active, setActive] = useState(0)
+  const [dismissed, setDismissed] = useState(false)
+  const previousQuery = useRef('')
+
+  const context = useMemo(() => mentionContext(value, caret), [value, caret])
 
   const matches = useMemo(() => {
-    const textarea = ref.current
-    if (!textarea) return []
-    const context = mentionContext(value, textarea.selectionStart)
     if (!context) return []
     const q = context.query.toLowerCase()
     return entries.filter(entry => {
       const names = [entry.name, ...(entry.aliases ?? [])]
       return names.some(item => item.toLowerCase().includes(q))
     }).slice(0, 8)
-  }, [value, entries, open])
+  }, [context, entries])
 
-  function syncOpen() {
+  const expanded = Boolean(context && matches.length && !dismissed)
+
+  useEffect(() => {
+    const query = context?.query ?? ''
+    if (query !== previousQuery.current) {
+      setActive(0)
+      previousQuery.current = query
+    }
+  }, [context?.query])
+
+  useEffect(() => {
+    if (!context) setDismissed(false)
+  }, [context])
+
+  function syncCaret() {
     const textarea = ref.current
     if (!textarea) return
-    setOpen(Boolean(mentionContext(value, textarea.selectionStart)))
-    setActive(0)
+    setCaret(textarea.selectionStart)
   }
 
   function insertMention(entryName) {
     const textarea = ref.current
     if (!textarea) return
-    const context = mentionContext(value, textarea.selectionStart)
-    if (!context) return
-    const next = `${value.slice(0, context.start)}@${entryName}${value.slice(context.end)}`
+    const at = mentionContext(value, textarea.selectionStart)
+    if (!at) return
+    const next = `${value.slice(0, at.start)}@${entryName}${value.slice(at.end)}`
     onChange(next)
-    const caret = context.start + entryName.length + 1
+    const nextCaret = at.start + entryName.length + 1
+    setDismissed(false)
     requestAnimationFrame(() => {
       textarea.focus()
-      textarea.setSelectionRange(caret, caret)
+      textarea.setSelectionRange(nextCaret, nextCaret)
+      setCaret(nextCaret)
     })
-    setOpen(false)
   }
 
   function onKeyDown(event) {
-    if (!open || !matches.length) return
-    if (event.key === 'ArrowDown') {
-      event.preventDefault()
-      setActive(previous => (previous + 1) % matches.length)
-    } else if (event.key === 'ArrowUp') {
-      event.preventDefault()
-      setActive(previous => (previous - 1 + matches.length) % matches.length)
-    } else if (event.key === 'Enter' || event.key === 'Tab') {
-      event.preventDefault()
-      insertMention(matches[active].name)
-    } else if (event.key === 'Escape') {
-      event.preventDefault()
-      setOpen(false)
+    if (expanded) {
+      if (event.key === 'ArrowDown') {
+        event.preventDefault()
+        setActive(previous => (previous + 1) % matches.length)
+        return
+      }
+      if (event.key === 'ArrowUp') {
+        event.preventDefault()
+        setActive(previous => (previous - 1 + matches.length) % matches.length)
+        return
+      }
+      if (event.key === 'Enter') {
+        event.preventDefault()
+        insertMention(matches[active].name)
+        return
+      }
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        setDismissed(true)
+        return
+      }
     }
   }
 
+  const activeOptionId = expanded && matches[active] ? `${listId}-opt-${matches[active].id}` : undefined
+
   return (
-    <label className={`wide mention-wrap ${className ?? ''}`}>{label}
-      <textarea
-        ref={ref}
-        name={name}
-        value={value}
-        style={style}
-        placeholder={placeholder}
-        onChange={event => onChange(event.target.value)}
-        onClick={syncOpen}
-        onKeyUp={syncOpen}
-        onKeyDown={onKeyDown}
-      />
-      {open && matches.length > 0 && (
-        <ul className="mention-menu" role="listbox">
-          {matches.map((entry, index) => (
-            <li key={entry.id} role="option" aria-selected={index === active}>
-              <button
-                type="button"
+    <label className={`wide mention-wrap ${className ?? ''}`}>
+      {label !== false && label}
+      <span className="mention-input-wrap">
+        <textarea
+          ref={ref}
+          name={name}
+          value={value}
+          style={style}
+          placeholder={placeholder}
+          aria-label={label === false ? inputLabel : undefined}
+          role="combobox"
+          aria-expanded={expanded}
+          aria-controls={listId}
+          aria-activedescendant={activeOptionId}
+          aria-autocomplete="list"
+          onChange={event => {
+            onChange(event.target.value)
+            setCaret(event.target.selectionStart)
+            setDismissed(false)
+          }}
+          onClick={syncCaret}
+          onSelect={syncCaret}
+          onKeyUp={syncCaret}
+          onKeyDown={onKeyDown}
+        />
+        {expanded && (
+          <ul className="mention-menu" id={listId} role="listbox">
+            {matches.map((entry, index) => (
+              <li
+                key={entry.id}
+                id={`${listId}-opt-${entry.id}`}
+                role="option"
+                aria-selected={index === active}
                 className={index === active ? 'mention-option active' : 'mention-option'}
                 onMouseDown={event => event.preventDefault()}
                 onClick={() => insertMention(entry.name)}
@@ -187,22 +232,35 @@ function MentionTextarea({ name, label, value, onChange, entries, className, sty
               >
                 {entry.name}
                 <small>{entry.type}{entry.aliases?.length ? ` · also ${entry.aliases.slice(0, 2).join(', ')}` : ''}</small>
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
+              </li>
+            ))}
+          </ul>
+        )}
+      </span>
     </label>
   )
 }
 
-function TagField({ tags, setTags, suggestions }) {
+function FieldModeToggle({ mode, onModeChange, label }) {
+  return (
+    <div className="editor-field-head wide">
+      <span className="editor-field-label">{label}</span>
+      <div className="segmented editor-field-toggle" role="group" aria-label={`${label} mode`}>
+        <button type="button" className="btn" aria-pressed={mode === 'write'} onClick={() => onModeChange('write')}>Write</button>
+        <button type="button" className="btn" aria-pressed={mode === 'preview'} onClick={() => onModeChange('preview')}>Preview</button>
+      </div>
+    </div>
+  )
+}
+
+function TagField({ tags, setTags, suggestions, onTagsChange }) {
   const [draft, setDraft] = useState('')
 
   function addTag(raw) {
     const next = raw.split(',').map(tag => tag.trim()).filter(Boolean)
     if (!next.length) return
     setTags(previous => [...new Set([...previous, ...next])])
+    onTagsChange?.()
     setDraft('')
   }
 
@@ -210,7 +268,10 @@ function TagField({ tags, setTags, suggestions }) {
     <label className="wide tag-field">Tags
       <div className="tag-input-row">
         {tags.map(tag => (
-          <button key={tag} type="button" className="tag-pill" onClick={() => setTags(previous => previous.filter(item => item !== tag))}
+          <button key={tag} type="button" className="tag-pill" onClick={() => {
+            setTags(previous => previous.filter(item => item !== tag))
+            onTagsChange?.()
+          }}
             aria-label={`Remove tag ${tag}`}>
             {tag} ×
           </button>
@@ -238,15 +299,27 @@ function TagField({ tags, setTags, suggestions }) {
   )
 }
 
+const PORTRAIT_MAX_BYTES = 10 * 1024 * 1024
+
 export function EntryEditor({ initial, entries = [], calendarEras = [], onCancel, onSave }) {
   const [entryType, setEntryType] = useState(initial.type ?? types[0])
   const [description, setDescription] = useState(initial.description ?? '')
   const [notes, setNotes] = useState(initial.notes ?? '')
   const [tags, setTags] = useState(initial.tags ?? [])
+  const [image, setImage] = useState(initial.image ?? '')
+  const [descriptionMode, setDescriptionMode] = useState('write')
+  const [notesMode, setNotesMode] = useState('write')
   const [dirty, setDirty] = useState(false)
   const [promptIndex, setPromptIndex] = useState(0)
   const formRef = useRef(null)
   const questionsApi = useRef(null)
+
+  const markDirty = () => setDirty(true)
+  const previewMentions = useMemo(() => makeMentions(entries), [entries])
+  const previewOpenEntry = id => {
+    const found = entries.find(entry => entry.id === id)
+    if (found) window.alert(`Preview link: ${found.name}`)
+  }
 
   const tagSuggestions = useMemo(() => [...new Set(entries.flatMap(entry => entry.tags ?? []))].sort(), [entries])
   const regions = useMemo(() => [...new Set(entries.map(entry => entry.region).filter(Boolean))].sort(), [entries])
@@ -271,8 +344,31 @@ export function EntryEditor({ initial, entries = [], calendarEras = [], onCancel
   }
 
   function insertPromptAsQuestion() {
+    const prompt = activePrompt.trim()
+    const form = formRef.current
+    if (form) {
+      const existing = [...form.querySelectorAll('input[name="questions"]')].map(input => input.value.trim())
+      if (existing.includes(prompt)) return
+    }
     questionsApi.current?.add({ questions: activePrompt })
-    setDirty(true)
+    markDirty()
+  }
+
+  function onPortraitFile(event) {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (!file || !file.type.startsWith('image/') || file.size > PORTRAIT_MAX_BYTES) return
+    const reader = new FileReader()
+    reader.onload = () => {
+      setImage(String(reader.result ?? ''))
+      markDirty()
+    }
+    reader.readAsDataURL(file)
+  }
+
+  function removePortrait() {
+    setImage('')
+    markDirty()
   }
 
   function submit(event) {
@@ -306,6 +402,7 @@ export function EntryEditor({ initial, entries = [], calendarEras = [], onCancel
     }
     onSave({
       ...initial, ...entry, description, notes, aliases, questions, relations, tags: parsedTags,
+      image,
       ...(entryType === 'People' && { profile }),
       pinned: fields.has('pinned'),
     })
@@ -331,19 +428,45 @@ export function EntryEditor({ initial, entries = [], calendarEras = [], onCancel
           <button type="button" className="btn" onClick={insertPromptIntoDescription}>Insert in description</button>
           <button type="button" className="btn" onClick={insertPromptAsQuestion}>Add as question</button>
         </div>
-        <MentionTextarea
-          name="description"
-          label="Description"
-          value={description}
-          onChange={setDescription}
-          entries={entries.filter(entry => entry.id !== initial.id)}
-          placeholder="Write freely. Use @Entry name to connect ideas."
-        />
+        <FieldModeToggle mode={descriptionMode} onModeChange={setDescriptionMode} label="Description" />
+        {descriptionMode === 'write' ? (
+          <MentionTextarea
+            name="description"
+            label={false}
+            inputLabel="Description"
+            value={description}
+            onChange={value => { setDescription(value); markDirty() }}
+            entries={entries.filter(entry => entry.id !== initial.id)}
+            placeholder="Write freely. Use @Entry name to connect ideas."
+          />
+        ) : (
+          <div className="wide editor-preview-pane" aria-label="Description preview">
+            {description.trim()
+              ? <RichText text={description} mentions={previewMentions} openEntry={previewOpenEntry} />
+              : <p className="subtle">Nothing to preview yet.</p>}
+          </div>
+        )}
         <p className="wide editor-wordcount" aria-live="polite">{descriptionWords} words in description</p>
+        <fieldset className="wide editor-portrait">
+          <legend>Illustration / Portrait</legend>
+          {image && !image.startsWith('idb:') && (
+            <figure className="editor-portrait-preview">
+              <img src={image} alt="" />
+            </figure>
+          )}
+          <div className="editor-portrait-actions">
+            <label className="btn">
+              Upload image
+              <input type="file" accept="image/*" hidden onChange={onPortraitFile} />
+            </label>
+            {image && <button type="button" className="btn" onClick={removePortrait}>Remove image</button>}
+          </div>
+          <p className="subtle">JPEG, PNG, or WebP up to 10&nbsp;MB. Stored locally in this browser.</p>
+        </fieldset>
         <label>Status<select name="status" defaultValue={initial.status ?? statuses[0]}>
           {statuses.map(status => <option key={status}>{status}</option>)}
         </select></label>
-        <TagField tags={tags} setTags={setTags} suggestions={tagSuggestions} />
+        <TagField tags={tags} setTags={setTags} suggestions={tagSuggestions} onTagsChange={markDirty} />
         <label>Region<input name="region" list="region-suggestions" defaultValue={initial.region} /></label>
         <label>Era<input name="era" list="era-suggestions" defaultValue={initial.era} /></label>
         <datalist id="region-suggestions">{regions.map(region => <option key={region} value={region} />)}</datalist>
@@ -353,23 +476,36 @@ export function EntryEditor({ initial, entries = [], calendarEras = [], onCancel
           placeholder="e.g. Two winters after the flood" /></label>
         <label>Sort order for timeline<input name="order" type="number" defaultValue={initial.order}
           placeholder="Optional number" step="any" /></label>
-        <MentionTextarea
-          name="notes"
-          label="Notes / differing accounts"
-          value={notes}
-          onChange={setNotes}
-          entries={entries.filter(entry => entry.id !== initial.id)}
-          style={{ minHeight: 90 }}
-        />
+        <FieldModeToggle mode={notesMode} onModeChange={setNotesMode} label="Notes / differing accounts" />
+        {notesMode === 'write' ? (
+          <MentionTextarea
+            name="notes"
+            label={false}
+            inputLabel="Notes"
+            value={notes}
+            onChange={value => { setNotes(value); markDirty() }}
+            entries={entries.filter(entry => entry.id !== initial.id)}
+            style={{ minHeight: 90 }}
+          />
+        ) : (
+          <div className="wide editor-preview-pane" aria-label="Notes preview">
+            {notes.trim()
+              ? <RichText text={notes} mentions={previewMentions} openEntry={previewOpenEntry} />
+              : <p className="subtle">Nothing to preview yet.</p>}
+          </div>
+        )}
         <EntryList title="Aliases and former names" itemName="alias" addLabel="Add alias"
+          onStructureChange={markDirty}
           columns={[[ 'aliases', 'Alias' ]]} initial={initial.aliases?.map(aliases => ({ aliases }))} />
         <CharacterFields profile={initial.profile} visible={entryType === 'People'} />
         <EntryList title="Relationships" itemName="relationship" addLabel="Add relationship"
+          onStructureChange={markDirty}
           columns={[[ 'kind', 'Relationship' ], ['target', 'Related entry', 'related-entries'], ['when', 'Date or era']]}
           initial={initial.relations} />
         <div className="wide">
           <EntryList title="Open questions" itemName="question" addLabel="Add question"
             apiRef={questionsApi}
+            onStructureChange={markDirty}
             columns={[[ 'questions', 'Question' ]]} initial={initial.questions?.map(questions => ({ questions }))} />
         </div>
         <label className="check-field"><input name="pinned" type="checkbox" defaultChecked={initial.pinned} />
@@ -389,11 +525,18 @@ export function CaptureDialog({ draft, setDraft, onClose, onSave }) {
     if (draft.trim()) onSave(draft.trim())
   }
 
+  function onCaptureKeyDown(event) {
+    if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+      event.preventDefault()
+      if (draft.trim()) onSave(draft.trim())
+    }
+  }
+
   return (
     <Dialog id="captureDialog" title="Capture an idea" onClose={onClose}>
       <form onSubmit={submit}>
         <label>What would you like to remember?
-          <textarea value={draft} onChange={event => setDraft(event.target.value)} autoFocus />
+          <textarea value={draft} onChange={event => setDraft(event.target.value)} onKeyDown={onCaptureKeyDown} autoFocus />
         </label>
         <div className="dialogactions">
           <button type="button" className="btn" onClick={onClose}>Cancel</button>

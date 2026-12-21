@@ -18,6 +18,8 @@ const actions = [
   { id: 'act-json', category: 'Actions', label: 'Export JSON Backup', run: (_n, handlers) => handlers.onExportJson() },
 ]
 
+const resultsListId = 'command-palette-results'
+
 function searchableEntry(entry) {
   return [entry.name, entry.type, entry.status, entry.region, entry.era, entry.description,
     ...(entry.aliases ?? []), ...(entry.tags ?? [])].filter(Boolean).join('\n').toLowerCase()
@@ -138,6 +140,13 @@ export function CommandPalette({
     setActive(previous => Math.min(previous, Math.max(0, results.length - 1)))
   }, [results.length])
 
+  useEffect(() => {
+    if (!open) return
+    const item = results[active]
+    if (!item) return
+    document.getElementById(`cmd-${item.id}`)?.scrollIntoView({ block: 'nearest' })
+  }, [active, results, open])
+
   function choose(index) {
     const item = results[index]
     if (!item) return
@@ -161,40 +170,55 @@ export function CommandPalette({
     }
   }
 
+  const activeDescendant = results[active] ? `cmd-${results[active].id}` : undefined
+
   return (
     <dialog
       className="command-palette"
       ref={dialogRef}
       aria-label="Command palette"
       onClose={onClose}
-      onKeyDown={onKeyDown}
+      onClick={event => {
+        if (event.target === event.currentTarget) onClose()
+      }}
     >
       <div className="command-palette-head">
+        <div className="command-palette-title-row">
+          <span className="eyebrow">Command palette</span>
+          <button type="button" className="btn command-close" onClick={onClose}>Close</button>
+        </div>
         <input
           ref={inputRef}
           className="command-search"
           value={query}
+          role="combobox"
+          aria-expanded={open}
+          aria-controls={resultsListId}
+          aria-activedescendant={activeDescendant}
+          aria-autocomplete="list"
           onChange={event => { setQuery(event.target.value); setActive(0) }}
+          onKeyDown={onKeyDown}
           placeholder="Search entries, questions, inbox, and actions…"
           aria-label="Search"
           autoComplete="off"
         />
         <span className="command-kbd-hint" aria-hidden="true">↑↓ navigate · Enter open · Esc close</span>
       </div>
-      <ul className="command-results" role="listbox" aria-activedescendant={results[active] ? `cmd-${results[active].id}` : undefined}>
+      <ul className="command-results" id={resultsListId} role="listbox">
         {results.length === 0 && <li className="command-empty subtle">No matches.</li>}
         {results.map((item, index) => (
-          <li key={item.id} id={`cmd-${item.id}`} role="option" aria-selected={index === active}>
-            <button
-              type="button"
-              className={index === active ? 'command-item active' : 'command-item'}
-              onMouseEnter={() => setActive(index)}
-              onClick={() => choose(index)}
-            >
-              <span className="eyebrow">{item.category}</span>
-              <span className="command-label">{item.label}</span>
-              {item.meta && <span className="command-meta subtle">{item.meta}</span>}
-            </button>
+          <li
+            key={item.id}
+            id={`cmd-${item.id}`}
+            role="option"
+            aria-selected={index === active}
+            className={index === active ? 'command-item active' : 'command-item'}
+            onMouseEnter={() => setActive(index)}
+            onClick={() => choose(index)}
+          >
+            <span className="eyebrow">{item.category}</span>
+            <span className="command-label">{item.label}</span>
+            {item.meta && <span className="command-meta subtle">{item.meta}</span>}
           </li>
         ))}
       </ul>

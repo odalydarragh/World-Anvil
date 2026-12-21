@@ -2,6 +2,7 @@ import React, { Fragment, useState } from 'react'
 import { relationshipText } from './archive'
 import { characterGroups, characterSections, profileValues } from './character'
 import { RichText } from './markdown.jsx'
+import { cleanMentionExcerpt } from './entry-text.js'
 
 function collectProse(entry) {
   const profile = entry.type === 'People' ? profileValues(entry.profile) : []
@@ -49,7 +50,12 @@ function missingMentions(entry, mentions, entries) {
 function mentionBacklinkExcerpt(source, target, mentions) {
   const texts = collectProse(source)
   const hit = texts.find(text => mentions.matches(text).some(match => match.entry.id === target.id))
-  return hit?.slice(0, 200)
+  return hit ? cleanMentionExcerpt(hit) : null
+}
+
+function targetNamesInclude(entry, names) {
+  const keys = new Set(names.map(name => name?.trim().toLowerCase()).filter(Boolean))
+  return (entry.relations ?? []).some(relation => keys.has(relation.target?.trim().toLowerCase()))
 }
 
 function CharacterValue({ value, mentions, openEntry }) {
@@ -78,6 +84,23 @@ function CharacterFacts({ profile, mentions, openEntry }) {
   })
 }
 
+function FilterValue({ label, value, filterKey, onFilterBy }) {
+  if (!value) return null
+  if (onFilterBy) {
+    return (
+      <div>
+        <dt>{label}</dt>
+        <dd>
+          <button type="button" className="link filter-chip" onClick={() => onFilterBy({ [filterKey]: value })}>
+            {value}
+          </button>
+        </dd>
+      </div>
+    )
+  }
+  return <div><dt>{label}</dt><dd>{value}</dd></div>
+}
+
 function EntryFacts({
   entry,
   mentions,
@@ -86,15 +109,25 @@ function EntryFacts({
   updatedLabel,
   pinnedOnMap,
   openOnMap,
+  linkedOnGraph,
+  openOnGraph,
+  onFilterBy,
 }) {
-  const facts = [['Type', entry.type], ['Status', entry.status], ['Region', entry.region],
-    ['Era', entry.era], ['Date', entry.date]]
+  const facts = [['Type', entry.type, null], ['Status', entry.status, null],
+    ['Region', entry.region, 'region'], ['Era', entry.era, 'era'], ['Date', entry.date, null]]
   return (
     <aside className="entry-facts" aria-labelledby="entry-facts-title">
       <h2 id="entry-facts-title">At a glance</h2>
+      {entry.image && !entry.image.startsWith('idb:') && (
+        <figure className="entry-portrait">
+          <img src={entry.image} alt="" />
+        </figure>
+      )}
       <dl>
-        {facts.filter(([, value]) => value).map(([label, value]) => (
-          <div key={label}><dt>{label}</dt><dd>{value}</dd></div>
+        {facts.filter(([, value]) => value).map(([label, value, filterKey]) => (
+          filterKey
+            ? <FilterValue key={label} label={label} value={value} filterKey={filterKey} onFilterBy={onFilterBy} />
+            : <div key={label}><dt>{label}</dt><dd>{value}</dd></div>
         ))}
         {words > 0 && <div><dt>Words</dt><dd>{words}</dd></div>}
         {updatedLabel && <div><dt>Updated</dt><dd>{updatedLabel}</dd></div>}
@@ -103,16 +136,26 @@ function EntryFacts({
         <div className="entry-facts-tags">
           <h3>Tags</h3>
           <div className="tag-pills" role="list">
-            {entry.tags.map(tag => <span className="tag-pill" role="listitem" key={tag}>{tag}</span>)}
+            {entry.tags.map(tag => (
+              onFilterBy
+                ? <button type="button" key={tag} className="tag-pill filter-chip" role="listitem"
+                  onClick={() => onFilterBy({ tag })}>{tag}</button>
+                : <span className="tag-pill" role="listitem" key={tag}>{tag}</span>
+            ))}
           </div>
         </div>
       )}
-      {pinnedOnMap && openOnMap && (
+      {(pinnedOnMap && openOnMap) || (linkedOnGraph && openOnGraph) ? (
         <p className="entry-meta-strip">
-          <button type="button" className="btn" onClick={() => openOnMap(entry.id)}>View on map</button>
+          {pinnedOnMap && openOnMap && (
+            <button type="button" className="btn" onClick={() => openOnMap(entry.id)}>View on map</button>
+          )}
+          {linkedOnGraph && openOnGraph && (
+            <button type="button" className="btn" onClick={() => openOnGraph(entry.id)}>View on graph</button>
+          )}
         </p>
-      )}
-      {entry.aliases.length > 0 && <div className="entry-facts-aliases">
+      ) : null}
+      {entry.aliases?.length > 0 && <div className="entry-facts-aliases">
         <h3>Also known as</h3>
         <ul className="detail-list">{entry.aliases.map((alias, index) => <li key={index}>{alias}</li>)}</ul>
       </div>}
@@ -137,6 +180,10 @@ export default function EntryDetail({
   exportEntry,
   openOnMap,
   pinnedOnMap = false,
+  linkedOnGraph = false,
+  openOnGraph,
+  onFilterBy,
+  onAddReciprocal,
 }) {
   const [questionDraft, setQuestionDraft] = useState('')
   const targetNames = new Set([entry.name, ...(entry.aliases ?? [])].map(name => name.toLowerCase()))
@@ -208,17 +255,26 @@ export default function EntryDetail({
           </section>}
           <section>
             <h2>Relationships</h2>
-            {entry.relations.length ? <ul className="detail-list">
+            {(entry.relations ?? []).length ? <ul className="detail-list">
               {entry.relations.map((relation, index) => {
                 const linked = findEntryByNameOrAlias(entries, relation.target)
                 const target = linked
                   ? <button className="link" onClick={() => openEntry(linked.id)}>{relation.target}</button>
                   : <RichText text={relation.target} mentions={mentions} openEntry={openEntry} />
-                return <li key={index}>
+                const reverseNames = [entry.name, ...(entry.aliases ?? [])]
+                const showReciprocal = linked && onAddReciprocal
+                  && !targetNamesInclude(linked, reverseNames)
+                return <li key={index} className="relation-row">
                   {relation.kind && <RichText text={relation.kind} mentions={mentions} openEntry={openEntry} />}
                   {relation.kind && relation.target && ' · '}{relation.target && target}
                   {relation.when && <span className="subtle">{(relation.kind || relation.target) && ' · '}
                     <RichText text={relation.when} mentions={mentions} openEntry={openEntry} /></span>}
+                  {showReciprocal && (
+                    <button type="button" className="btn relation-reciprocal"
+                      onClick={() => onAddReciprocal(linked.id, entry, relation)}>
+                      + Add reverse link
+                    </button>
+                  )}
                 </li>
               })}
             </ul>
@@ -226,7 +282,7 @@ export default function EntryDetail({
           </section>
           <section>
             <h2>Open questions</h2>
-            {entry.questions.length ? <ul className="detail-list">
+            {(entry.questions ?? []).length ? <ul className="detail-list">
               {entry.questions.map((question, index) => (
                 <li key={index} className="question-row">
                   <span>{question}</span>
@@ -260,7 +316,7 @@ export default function EntryDetail({
                     {relationBacklinks.map(({ source, excerpt }) => (
                       <div className="question" key={`rel-${source.id}`}>
                         <button onClick={() => openEntry(source.id)}>{source.name}</button>
-                        <p className="subtle">{excerpt.slice(0, 200)}</p>
+                        <p className="subtle">{cleanMentionExcerpt(excerpt)}</p>
                       </div>
                     ))}
                   </div>
@@ -282,7 +338,8 @@ export default function EntryDetail({
           <button className="textbtn danger" onClick={remove}>Delete entry</button>
         </div>
         <EntryFacts entry={entry} mentions={mentions} openEntry={openEntry} words={words}
-          updatedLabel={updatedLabel} pinnedOnMap={pinnedOnMap} openOnMap={openOnMap} />
+          updatedLabel={updatedLabel} pinnedOnMap={pinnedOnMap} openOnMap={openOnMap}
+          linkedOnGraph={linkedOnGraph} openOnGraph={openOnGraph} onFilterBy={onFilterBy} />
       </div>
     </div>
   )

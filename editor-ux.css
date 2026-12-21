@@ -44,6 +44,17 @@
   padding: 0;
   overflow: hidden;
 }
+.command-palette-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .75rem;
+}
+.command-close {
+  min-height: 36px;
+  padding: .25rem .65rem;
+  font-size: .82rem;
+}
 .command-palette-head {
   display: grid;
   gap: .35rem;
@@ -63,20 +74,18 @@
   max-height: min(24rem, 55dvh);
   overflow: auto;
 }
-.command-item {
+@media (max-width: 580px) {
+  .command-results { max-height: min(18rem, 42dvh); }
+}
+.command-results li[role="option"] {
   display: grid;
   gap: .1rem;
-  width: 100%;
   min-height: 44px;
   padding: .55rem 1rem;
-  border: 0;
-  background: transparent;
-  text-align: left;
-  text-decoration: none;
+  cursor: pointer;
 }
 .command-item.active,
-.command-item:hover,
-.command-item:focus-visible {
+.command-results li[role="option"]:hover {
   background: var(--raised);
 }
 .command-label { font-weight: 600; }
@@ -121,10 +130,12 @@
 .formatting-hint { font-size: .82rem; color: var(--muted); line-height: 1.45; }
 .editor-wordcount { font-size: .82rem; color: var(--muted); text-align: right; }
 
-.mention-wrap { position: relative; }
+.mention-wrap { display: grid; gap: .3rem; }
+.mention-input-wrap { position: relative; display: block; }
 .mention-menu {
   position: absolute;
   z-index: 3;
+  top: 100%;
   left: 0;
   right: 0;
   max-height: 12rem;
@@ -140,15 +151,44 @@
 .mention-option {
   display: grid;
   gap: .1rem;
-  width: 100%;
   min-height: 44px;
   padding: .45rem .55rem;
-  border: 0;
-  background: transparent;
-  text-align: left;
+  cursor: pointer;
 }
-.mention-option.active { background: var(--raised); }
+.mention-option.active,
+.mention-option:hover { background: var(--raised); }
 .mention-option small { color: var(--muted); font-size: .78rem; }
+
+.editor-field-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  justify-content: space-between;
+  gap: .5rem .75rem;
+}
+.editor-field-label { font-size: .88rem; }
+.editor-field-toggle { flex-shrink: 0; }
+.editor-preview-pane {
+  min-height: 6rem;
+  padding: .75rem .85rem;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  background: var(--ink);
+}
+.editor-portrait {
+  padding: .75rem 0 0;
+  border: 0;
+  border-bottom: 1px solid var(--rule);
+}
+.editor-portrait legend { font: 1.45rem/1.2 var(--display); padding: 0; margin-bottom: .65rem; }
+.editor-portrait-preview {
+  margin: 0 0 .75rem;
+  max-width: 14rem;
+  border: 1px solid var(--rule);
+  background: var(--ink);
+}
+.editor-portrait-preview img { display: block; width: 100%; height: auto; }
+.editor-portrait-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-bottom: .45rem; }
 
 .tag-field .tag-input-row {
   display: flex;
@@ -191,4 +231,50 @@
   flex-wrap: wrap;
   gap: .45rem;
   margin-top: .5rem;
+}
+
+.entry-portrait {
+  margin: 0 0 .85rem;
+  border: 1px solid var(--rule);
+  background: var(--ink);
+}
+.entry-portrait img { display: block; width: 100%; height: auto; }
+.filter-chip { min-height: 0; }
+.tag-pills .filter-chip { cursor: pointer; }
+.relation-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: .35rem .55rem; }
+.relation-reciprocal {
+  font-size: .78rem;
+  min-height: 32px;
+  padding: .15rem .5rem;
+  color: var(--muted);
+}
+
+.shortcuts-dialog { width: min(38rem, calc(100% - 1.6rem)); padding: 0; overflow: hidden; }
+.shortcuts-dialog-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .75rem;
+  padding: 1rem 1rem .65rem;
+  border-bottom: 1px solid var(--rule);
+}
+.shortcuts-dialog-head h2 { margin: 0; font-size: 1.55rem; }
+.shortcuts-dialog-body {
+  display: grid;
+  gap: 1.25rem;
+  padding: 1rem 1.1rem 1.25rem;
+  max-height: min(28rem, 70dvh);
+  overflow: auto;
+}
+.shortcuts-dialog h3 { font-size: 1.05rem; font-family: var(--ui); font-weight: 600; color: var(--muted); margin-bottom: .35rem; }
+.shortcuts-table { width: 100%; border-collapse: collapse; font-size: .88rem; }
+.shortcuts-table th, .shortcuts-table td { padding: .4rem 0; vertical-align: top; text-align: left; border-top: 1px solid var(--rule); }
+.shortcuts-table th { width: 11rem; padding-right: .75rem; white-space: nowrap; font-weight: 600; }
+.shortcuts-table kbd {
+  display: inline-block;
+  padding: .1rem .35rem;
+  border: 1px solid var(--rule);
+  border-radius: 2px;
+  background: var(--ink);
+  font-size: .78rem;
 }

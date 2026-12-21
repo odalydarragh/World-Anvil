@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 import { types } from '../data.js'
+import { mentionContext } from '../mention.js'
+import { cleanMentionExcerpt } from '../entry-text.js'
 import { parseBlocks, parseInlineSegments } from '../markdown-parse.js'
 import { promptsByType, randomPrompt } from '../prompts.js'
 
@@ -72,5 +74,37 @@ describe('markdown parsing', () => {
     assert.equal(blocks.length, 1)
     assert.equal(blocks[0].kind, 'paragraph')
     assert.deepEqual(blocks[0].lines, ['No markdown here.', 'Just a wrapped line.'])
+  })
+})
+
+describe('mentionContext', () => {
+  test('detects @ token at caret with query', () => {
+    const value = 'Meet @Ald in the plaza'
+    const caret = 'Meet @Al'.length
+    assert.deepEqual(mentionContext(value, caret), { query: 'Al', start: 5, end: caret })
+  })
+
+  test('returns null when caret is outside an @ token', () => {
+    assert.equal(mentionContext('No mentions', 3), null)
+    assert.equal(mentionContext('Email user@host.com', 16), null)
+  })
+
+  test('supports @ after open parenthesis', () => {
+    const value = 'See (@North'
+    assert.deepEqual(mentionContext(value, value.length), { query: 'North', start: 5, end: value.length })
+  })
+})
+
+describe('cleanMentionExcerpt', () => {
+  test('strips @ prefixes and adds ellipsis when truncating', () => {
+    const raw = '@Aldric spoke with @Bera about the old @Custom'
+    const excerpt = cleanMentionExcerpt(raw, 20)
+    assert.equal(excerpt.endsWith('…'), true)
+    assert.ok(!excerpt.includes('@'))
+    assert.ok(excerpt.startsWith('Aldric'))
+  })
+
+  test('returns full plain text when within limit', () => {
+    assert.equal(cleanMentionExcerpt('@Only one'), 'Only one')
   })
 })
