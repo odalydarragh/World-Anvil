@@ -4,13 +4,17 @@ const actions = [
   { id: 'nav-overview', category: 'Navigate', label: 'Overview', run: navigate => navigate('overview') },
   { id: 'nav-entries', category: 'Navigate', label: 'Encyclopedia', run: navigate => navigate('entries') },
   { id: 'nav-timeline', category: 'Navigate', label: 'Timeline', run: navigate => navigate('timeline') },
+  { id: 'nav-calendar', category: 'Navigate', label: 'Calendar & eras', run: navigate => navigate('calendar') },
   { id: 'nav-map', category: 'Navigate', label: 'Map', run: navigate => navigate('map') },
   { id: 'nav-graph', category: 'Navigate', label: 'Graph', run: navigate => navigate('graph') },
+  { id: 'nav-health', category: 'Navigate', label: 'Archive health', run: navigate => navigate('health') },
   { id: 'nav-inbox', category: 'Navigate', label: 'Inbox', run: navigate => navigate('inbox') },
   { id: 'nav-questions', category: 'Navigate', label: 'Open questions', run: navigate => navigate('questions') },
   { id: 'act-new', category: 'Actions', label: 'New entry', hint: 'Create', run: (_n, handlers) => handlers.onNewEntry() },
   { id: 'act-capture', category: 'Actions', label: 'Quick capture', run: (_n, handlers) => handlers.onCapture() },
   { id: 'act-md', category: 'Actions', label: 'Export Markdown', run: (_n, handlers) => handlers.onExportMarkdown() },
+  { id: 'act-obsidian', category: 'Actions', label: 'Export Obsidian Markdown ([[wikilinks]])', run: (_n, handlers) => handlers.onExportObsidian?.() },
+  { id: 'act-almanac', category: 'Actions', label: 'Export HTML World Almanac', run: (_n, handlers) => handlers.onExportAlmanac?.() },
   { id: 'act-json', category: 'Actions', label: 'Export JSON Backup', run: (_n, handlers) => handlers.onExportJson() },
 ]
 
@@ -36,6 +40,8 @@ export function CommandPalette({
   onNewEntry,
   onCapture,
   onExportMarkdown,
+  onExportObsidian,
+  onExportAlmanac,
   onExportJson,
 }) {
   const dialogRef = useRef(null)
@@ -58,8 +64,8 @@ export function CommandPalette({
   }, [open])
 
   const handlers = useMemo(() => ({
-    onNewEntry, onCapture, onExportMarkdown, onExportJson,
-  }), [onNewEntry, onCapture, onExportMarkdown, onExportJson])
+    onNewEntry, onCapture, onExportMarkdown, onExportObsidian, onExportAlmanac, onExportJson,
+  }), [onNewEntry, onCapture, onExportMarkdown, onExportObsidian, onExportAlmanac, onExportJson])
 
   const results = useMemo(() => {
     const q = query.trim().toLowerCase()

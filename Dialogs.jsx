@@ -21,15 +21,17 @@ function Dialog({ id, title, onClose, children }) {
   )
 }
 
-function EntryList({ title, itemName, addLabel, columns, initial = [] }) {
+function EntryList({ title, itemName, addLabel, columns, initial = [], apiRef }) {
   const [rows, setRows] = useState(() => initial.map((values, id) => ({ values, id })))
   const nextId = useRef(initial.length)
   const addButton = useRef(null)
 
-  function add() {
+  function add(values = {}) {
     const id = nextId.current++
-    setRows(previous => [...previous, { id, values: {}, focus: true }])
+    setRows(previous => [...previous, { id, values, focus: true }])
   }
+
+  if (apiRef) apiRef.current = { add }
 
   return (
     <fieldset className="wide entry-list">
@@ -47,7 +49,7 @@ function EntryList({ title, itemName, addLabel, columns, initial = [] }) {
           </button>
         </div>
       ))}
-      <button type="button" className="btn" ref={addButton} onClick={add}>{addLabel}</button>
+      <button type="button" className="btn" ref={addButton} onClick={() => add({})}>{addLabel}</button>
     </fieldset>
   )
 }
@@ -236,7 +238,7 @@ function TagField({ tags, setTags, suggestions }) {
   )
 }
 
-export function EntryEditor({ initial, entries = [], onCancel, onSave }) {
+export function EntryEditor({ initial, entries = [], calendarEras = [], onCancel, onSave }) {
   const [entryType, setEntryType] = useState(initial.type ?? types[0])
   const [description, setDescription] = useState(initial.description ?? '')
   const [notes, setNotes] = useState(initial.notes ?? '')
@@ -244,11 +246,14 @@ export function EntryEditor({ initial, entries = [], onCancel, onSave }) {
   const [dirty, setDirty] = useState(false)
   const [promptIndex, setPromptIndex] = useState(0)
   const formRef = useRef(null)
-  const questionsRef = useRef(null)
+  const questionsApi = useRef(null)
 
   const tagSuggestions = useMemo(() => [...new Set(entries.flatMap(entry => entry.tags ?? []))].sort(), [entries])
   const regions = useMemo(() => [...new Set(entries.map(entry => entry.region).filter(Boolean))].sort(), [entries])
-  const eras = useMemo(() => [...new Set(entries.map(entry => entry.era).filter(Boolean))].sort(), [entries])
+  const eras = useMemo(() => [...new Set([
+    ...calendarEras.map(era => era.name).filter(Boolean),
+    ...entries.map(entry => entry.era).filter(Boolean),
+  ])].sort(), [entries, calendarEras])
   const entryNames = useMemo(() => entries.map(entry => entry.name).filter(Boolean).sort(), [entries])
 
   const activePrompt = randomPrompt(entryType, promptIndex)
@@ -266,16 +271,7 @@ export function EntryEditor({ initial, entries = [], onCancel, onSave }) {
   }
 
   function insertPromptAsQuestion() {
-    const list = questionsRef.current
-    if (!list) return
-    const addButton = list.querySelector('fieldset > button.btn')
-    addButton?.click()
-    const inputs = list.querySelectorAll('input[name="questions"]')
-    const last = inputs[inputs.length - 1]
-    if (last) {
-      last.value = activePrompt
-      last.dispatchEvent(new Event('input', { bubbles: true }))
-    }
+    questionsApi.current?.add({ questions: activePrompt })
     setDirty(true)
   }
 
@@ -371,8 +367,9 @@ export function EntryEditor({ initial, entries = [], onCancel, onSave }) {
         <EntryList title="Relationships" itemName="relationship" addLabel="Add relationship"
           columns={[[ 'kind', 'Relationship' ], ['target', 'Related entry', 'related-entries'], ['when', 'Date or era']]}
           initial={initial.relations} />
-        <div ref={questionsRef} className="wide">
+        <div className="wide">
           <EntryList title="Open questions" itemName="question" addLabel="Add question"
+            apiRef={questionsApi}
             columns={[[ 'questions', 'Question' ]]} initial={initial.questions?.map(questions => ({ questions }))} />
         </div>
         <label className="check-field"><input name="pinned" type="checkbox" defaultChecked={initial.pinned} />

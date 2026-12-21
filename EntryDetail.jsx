@@ -24,6 +24,14 @@ function formatUpdated(timestamp) {
   }
 }
 
+function findEntryByNameOrAlias(entries, target) {
+  const key = target?.trim().toLowerCase()
+  if (!key) return null
+  return entries.find(item => item.name.toLowerCase() === key)
+    ?? entries.find(item => (item.aliases ?? []).some(alias => alias.toLowerCase() === key))
+    ?? null
+}
+
 function missingMentions(entry, mentions, entries) {
   const names = new Set()
   const texts = collectProse(entry)
@@ -33,8 +41,7 @@ function missingMentions(entry, mentions, entries) {
   for (const relation of entry.relations ?? []) {
     const target = relation.target?.trim()
     if (!target) continue
-    const linked = entries.find(item => item.name.toLowerCase() === target.toLowerCase())
-    if (!linked) names.add(target)
+    if (!findEntryByNameOrAlias(entries, target)) names.add(target)
   }
   return [...names]
 }
@@ -132,10 +139,10 @@ export default function EntryDetail({
   pinnedOnMap = false,
 }) {
   const [questionDraft, setQuestionDraft] = useState('')
-  const targetName = entry.name.toLowerCase()
+  const targetNames = new Set([entry.name, ...(entry.aliases ?? [])].map(name => name.toLowerCase()))
 
   const relationBacklinks = entries.filter(source => source.id !== entry.id).flatMap(source =>
-    (source.relations ?? []).filter(relation => relation.target?.toLowerCase() === targetName)
+    (source.relations ?? []).filter(relation => targetNames.has(relation.target?.trim().toLowerCase()))
       .map(relation => ({
         source,
         excerpt: relationshipText(relation),
@@ -203,7 +210,7 @@ export default function EntryDetail({
             <h2>Relationships</h2>
             {entry.relations.length ? <ul className="detail-list">
               {entry.relations.map((relation, index) => {
-                const linked = entries.find(item => item.name.toLowerCase() === relation.target.toLowerCase())
+                const linked = findEntryByNameOrAlias(entries, relation.target)
                 const target = linked
                   ? <button className="link" onClick={() => openEntry(linked.id)}>{relation.target}</button>
                   : <RichText text={relation.target} mentions={mentions} openEntry={openEntry} />
