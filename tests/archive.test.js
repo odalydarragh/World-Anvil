@@ -1,0 +1,178 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import * as core from '../archive.js'
+import { types } from '../data.js'
+
+const port = { id: 'p', name: 'Érin', aliases: ['Érin Bay', 'Haven', 'R.+'] }
+const bay = { id: 'b', name: 'Haven', aliases: ['港'] }
+const pin = { id: 'p', x: 10, y: 25 }
+const legacy = { entries: [port, bay], map: 'data:image/png;base64,AAAA', pins: [pin] }
+
+test('mentions prefer names to aliases and the longest complete Unicode match', () => {
+  const mentions = core.makeMentions([port, bay])
+  assert.deepEqual(mentions.matches('@Érin Bay, @haven @ÉRIN @港 @R.+'), [
+    { index: 0, text: '@Érin Bay', entry: port, matchedAlias: true },
+    { index: 11, text: '@haven', entry: bay, matchedAlias: false },
+    { index: 18, text: '@ÉRIN', entry: port, matchedAlias: false },
+    { index: 24, text: '@港', entry: bay, matchedAlias: true },
+    { index: 27, text: '@R.+', entry: port, matchedAlias: true },
+  ])
+  assert.deepEqual(mentions.matches('@Ériné @港口 @Haven_ @港2 @Érin\u0301'), [])
+  assert.deepEqual(mentions.missing('@Érin Bay and @港. @Old Quay, @haven! @Old Quay?'), ['Old Quay'])
+  assert.deepEqual(core.makeMentions([]).missing('@Nobody; @Elsewhere.'), ['Nobody', 'Elsewhere'])
+})
+
+test('normalizeEntry accepts legacy text, trims lists, and normalizes character fields', () => {
+  const entry = core.normalizeEntry({
+    name: ' Pilot ', type: 'People', updated: '123', tags: [' sail ', 'sail', null, '', 3, 'sea'],
+    aliases: ' The Pilot,\n Ferryman ', questions: 'Where?\r\n\n When? ',
+    relations: 'knows | @Érin | formerly | 23\n visits | Haven',
+    profile: { friends: '@Érin', appearance: 'Tall', titles: [null, ' Pilot '] },
+  })
+  assert.equal(entry.updated, 123)
+  assert.deepEqual(entry.tags, ['sail', 'sea'])
+  assert.deepEqual(entry.aliases, ['The Pilot', 'Ferryman'])
+  assert.deepEqual(entry.questions, ['Where?', 'When?'])
+  assert.deepEqual(entry.relations, [
+    { kind: 'knows', target: '@Érin', when: 'formerly | 23' },
+    { kind: 'visits', target: 'Haven', when: '' },
+  ])
+  assert.deepEqual(entry.profile.friends, ['@Érin'])
+  assert.deepEqual(entry.profile.titles, ['Pilot'])
+  assert.equal(Number.isFinite(core.normalizeEntry({ updated: 'NaN' }).updated), true)
+  assert.deepEqual(core.normalizeEntry({ relations: [null, {}, { target: ' Bay ' }] }).relations,
+    [{ kind: '', target: 'Bay', when: '' }])
+})
+
+test('backlink search includes notes, relationships, questions and profile lists', () => {
+  const fields = core.allEntryMentions({ type: 'People', description: '@One', notes: '@Two',
+    relations: [{ kind: 'met', target: '@Three' }], questions: ['@Four?'],
+    profile: { friends: ['@Five'], background: '@Six' } })
+  for (const name of ['One', 'Two', 'Three', 'Four', 'Five', 'Six']) {
+    assert.ok(fields.some(text => text.includes(`@${name}`)))
+  }
+})
+
+test('legacy maps and modern map arrays round-trip with their own pins and scale', () => {
+  const archive = core.normalizeArchive(legacy)
+  assert.equal(archive.maps[0].src, legacy.map)
+  assert.deepEqual(archive.maps[0].pins, [pin])
+  const second = { id: 'south', name: 'South', src: 'map.png', scaleUnit: 'mi', scalePerWidth: 25, pins: [] }
+  const both = core.normalizeArchive({ ...archive, maps: [...archive.maps, second] })
+  assert.equal(both.map.src, legacy.map)
+  assert.deepEqual(both.pins, [pin])
+  assert.equal(both.maps[1].scalePerWidth, 25)
+  assert.deepEqual(core.normalizeArchive(both), both)
+  assert.deepEqual(core.normalizeArchive({ ...both, maps: [] }).maps, [])
+  assert.deepEqual(core.normalizeArchive(null).graph, { nodes: [], edges: [] })
+})
+
+test('backup parsing accepts legacy and versioned data, rejects invalid or incomplete backups', () => {
+  assert.equal(core.parseArchiveJson(JSON.stringify(legacy)).archive.maps[0].src, legacy.map)
+  const json = JSON.stringify({ version: 2, worldName: 'Reach', archive: legacy })
+  const parsed = core.parseArchiveJson(json)
+  assert.equal(parsed.worldName, 'Reach')
+  assert.deepEqual(parsed.archive, core.normalizeArchive(legacy))
+  assert.throws(() => core.parseArchiveJson('{'), /JSON/)
+  assert.throws(() => core.parseArchiveJson('null'), /archive/i)
+  assert.throws(() => core.parseArchiveJson('{"entries":{}}'), /entries/i)
+  assert.throws(() => core.parseArchiveJson('{"entries":[null]}'), /entry/i)
+  assert.throws(() => core.parseArchiveJson('{"version":42,"archive":{"entries":[]}}'), /version/i)
+  assert.throws(() => core.parseArchiveJson('{"entries":[],"map":"idb:elsewhere"}'), /media|image|map/i)
+})
+
+test('malformed optional data cannot break maps, graph or inbox rendering', () => {
+  const { archive } = core.parseArchiveJson(JSON.stringify({
+    entries: [port], inbox: [null, 'The ferryman', { text: {} }], maps: [null, {
+      src: 'shore.png', pins: [null, pin, { id: 'gone', x: 30, y: 30 }, { id: 'p', x: 'oops' }],
+    }],
+    graph: { nodes: [null, { id: 'a', shape: 'bad', entryId: 'gone', x: 'bad' }],
+      edges: [null, { from: 'a', to: 'gone' }] },
+  }))
+  assert.deepEqual(archive.maps[0].pins, [pin])
+  assert.deepEqual(archive.inbox.map(item => item.text), ['The ferryman'])
+  assert.equal(archive.graph.nodes[0].shape, 'note')
+  assert.equal(archive.graph.nodes[0].entryId, '')
+  assert.ok(Number.isFinite(archive.graph.nodes[0].x))
+  assert.deepEqual(archive.graph.edges, [])
+})
+
+test('merge keeps local entries, remaps duplicate names in pins and graph, and is repeatable', () => {
+  const current = { entries: [port], inbox: [{ id: 'a', text: 'Write' }],
+    maps: [{ id: 'map', src: 'north.png', pins: [pin] }],
+    graph: { nodes: [{ id: 'n', label: 'Local' }] } }
+  const incoming = {
+    entries: [{ id: 'other', name: ' éRIN ' }, { id: 'p', name: 'Discard' }, bay],
+    inbox: [{ id: 'a', text: 'Write' }, { id: 'b', text: 'Read' }],
+    maps: [{ id: 'map', src: 'north.png', pins: [{ ...pin, id: 'other' }, { ...pin, id: 'b' }] },
+      { id: 'two', src: 'south.png', pins: [{ ...pin, id: 'other' }] }],
+    graph: { nodes: [{ id: 'n', label: 'Imported', entryId: 'other' }, { id: 'b', label: 'Bay' }],
+      edges: [{ id: 'e', from: 'n', to: 'b', entryId: 'other' }] },
+  }
+  const before = structuredClone([current, incoming])
+  const merged = core.mergeArchives(current, incoming)
+  assert.deepEqual([current, incoming], before)
+  assert.deepEqual(merged.entries.map(entry => entry.name), ['Érin', 'Haven'])
+  assert.deepEqual(merged.inbox.map(idea => idea.text), ['Write', 'Read'])
+  assert.deepEqual(merged.maps.map(map => map.pins.map(item => item.id)), [['p', 'b'], ['p']])
+  const { nodes, edges } = merged.graph
+  assert.equal(nodes.length, 3)
+  assert.equal(nodes.find(node => node.id === edges[0].from).label, 'Imported')
+  assert.equal(nodes.find(node => node.id === edges[0].from).entryId, 'p')
+  assert.equal(edges[0].entryId, 'p')
+  assert.deepEqual(core.mergeArchives(merged, incoming), merged)
+})
+
+test('Markdown includes profiles, tags, map pins, graph and optional canonical wikilinks', () => {
+  const person = { name: 'Pilot', type: 'People', tags: ['boats'], description: '@Érin Bay and @Unknown',
+    profile: { friends: ['@港'], background: 'From @Haven' } }
+  const archive = { ...legacy, entries: [...legacy.entries, person], inbox: ['Ask @Haven'],
+    graph: { nodes: [{ id: 'n', label: 'Port', entryId: 'p' }] } }
+  const markdown = core.buildMarkdown(archive, 'Reach')
+  assert.match(markdown, /^# Reach/)
+  for (const fragment of ['@Érin Bay', '#boats', '## Maps', 'Érin', '10%', '## Graph', 'From @Haven']) {
+    assert.ok(markdown.includes(fragment), fragment)
+  }
+  assert.doesNotMatch(markdown, /data:image/)
+  const wiki = core.buildMarkdown(archive, 'Reach', { wikilinks: true })
+  assert.match(wiki, /\[\[Érin\]\] and @Unknown/)
+  assert.match(wiki, /Ask \[\[Haven\]\]/)
+  assert.doesNotMatch(wiki, /@港|@Haven/)
+  const single = core.buildEntryMarkdown(person)
+  assert.match(single, /^# Pilot/)
+  assert.doesNotMatch(single, /## Inbox/)
+})
+
+test('timeline order and per-entry question identities remain stable', () => {
+  assert.equal(core.sortOrder({ order: '-2.5' }), -2.5)
+  for (const order of ['', null, 'abc', Infinity]) assert.equal(core.sortOrder({ order }), Infinity)
+  const entry = { id: 'x', questions: ['Why?', 'When?'] }
+  assert.deepEqual(core.questionsFor([entry]), [
+    { entry, question: 'Why?', id: 'x-0' }, { entry, question: 'When?', id: 'x-1' },
+  ])
+})
+
+test('sample world is independent, with resolved mentions, relations and graph links', async () => {
+  const { createSampleWorld } = await import('../sampleWorld.js')
+  const sample = createSampleWorld()
+  const { entries, inbox, graph } = sample
+  const mentions = core.makeMentions(entries)
+  assert.equal(inbox.length, 2)
+  assert.ok(entries.length >= 8 && new Set(entries.map(entry => entry.type)).size >= 7)
+  assert.notEqual(entries[0], createSampleWorld().entries[0])
+  const ids = new Set(entries.map(entry => entry.id))
+  assert.equal(ids.size, entries.length)
+  const fields = [...entries.flatMap(core.allEntryMentions), ...inbox.map(item => item.text)]
+  for (const field of fields) assert.deepEqual(mentions.missing(field), [], field)
+  assert.ok(fields.flatMap(mentions.matches).some(match => match.matchedAlias))
+  for (const entry of entries) {
+    assert.ok(types.includes(entry.type) && entry.tags.length && entry.relations.length)
+    for (const relation of entry.relations) assert.ok(entries.some(other => other.name === relation.target))
+  }
+  const nodes = new Set(graph.nodes.map(node => node.id))
+  assert.ok(graph.edges.length && graph.nodes.every(node => ids.has(node.entryId)))
+  for (const edge of graph.edges) {
+    assert.ok(nodes.has(edge.from) && nodes.has(edge.to))
+    if (edge.entryId) assert.ok(ids.has(edge.entryId))
+  }
+})
