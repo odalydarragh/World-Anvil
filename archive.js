@@ -120,14 +120,13 @@ function normalizeMap(value, index, entries) {
   }]
 }
 
-const shapes = ['person', 'book', 'weapon', 'heart', 'place', 'note']
 function normalizeGraph(graph, entries) {
   const item = value => ({
     ...value, id: id(value.id), label: text(value.label),
     entryId: entries.has(value.entryId) ? value.entryId : '', url: text(value.url),
   })
   const nodes = uniqueIds(array(graph?.nodes).filter(isRecord).map(node => ({
-    ...item(node), shape: shapes.includes(node.shape) ? node.shape : 'note',
+    ...item(node), shape: text(node.shape) || 'note',
     x: number(node.x, 480), y: number(node.y, 320),
   })))
   const nodeIds = new Set(nodes.map(node => node.id))
@@ -137,7 +136,7 @@ function normalizeGraph(graph, entries) {
 }
 
 export function normalizeArchive(raw) {
-  const data = isRecord(raw) ? raw : {}
+  const { calendar, ...data } = isRecord(raw) ? raw : {}
   const entries = uniqueIds(array(data.entries).filter(isRecord).filter(entry => !isUneditedDemo(entry)).map(normalizeEntry))
   const entryIds = new Set(entries.map(entry => entry.id))
   const inbox = uniqueIds(array(data.inbox).flatMap(value => {
@@ -151,6 +150,7 @@ export function normalizeArchive(raw) {
   const maps = uniqueIds(source.flatMap((map, index) => normalizeMap(map, index, entryIds)))
   return {
     ...data, entries, inbox, maps, map: maps[0] ?? null,
+    ...(isRecord(calendar) && { calendar: { ...calendar } }),
     pins: maps[0]?.pins ?? (Array.isArray(data.maps) ? [] : normalizePins(data.pins, entryIds)),
     graph: normalizeGraph(data.graph, entryIds),
   }
@@ -248,7 +248,12 @@ function mergeItem(items, item, same) {
   let suffix = 2
   while (items.has(key)) {
     const existing = items.get(key)
-    if (same(existing)) return existing
+    if (same(existing)) {
+      // Fill missing metadata from newer backups, preserving local values.
+      const merged = { ...item, ...existing }
+      items.set(key, merged)
+      return merged
+    }
     key = `${item.id}-${suffix++}`
   }
   const added = { ...item, id: key }
@@ -261,6 +266,7 @@ const byId = items => new Map(items.map(item => [item.id, item]))
 export function mergeArchives(current, incoming) {
   const result = normalizeArchive(current)
   const added = normalizeArchive(incoming)
+  if (added.calendar) result.calendar = { ...added.calendar, ...result.calendar }
   const entries = byId(result.entries)
   const names = new Map(result.entries.map(entry => [entry.name.toLowerCase(), entry]))
   const remap = new Map()
@@ -282,10 +288,15 @@ export function mergeArchives(current, incoming) {
   const maps = byId(result.maps)
   for (const map of added.maps) {
     const target = mergeItem(maps, { ...map, pins: [] }, existing => existing.src === map.src)
+    target.scaleUnit ||= map.scaleUnit
+    target.scalePerWidth ||= map.scalePerWidth
     for (const pin of map.pins) {
       const entryId = remap.get(pin.entryId || pin.id)
-      if (target.pins.some(p => (p.entryId || p.id) === entryId && p.x === pin.x && p.y === pin.y)) continue
-      target.pins.push(pin.entryId ? { ...pin, entryId } : { ...pin, id: entryId })
+      const mapped = pin.entryId ? { ...pin, entryId } : { ...pin, id: entryId }
+      const index = target.pins.findIndex(p => (p.entryId || p.id) === entryId &&
+        (p.pinId && pin.pinId ? p.pinId === pin.pinId : p.x === pin.x && p.y === pin.y))
+      if (index === -1) target.pins.push(mapped)
+      else target.pins[index] = { ...mapped, ...target.pins[index] }
     }
   }
 
@@ -295,7 +306,7 @@ export function mergeArchives(current, incoming) {
   for (const node of added.graph.nodes) {
     const entryId = remap.get(node.entryId) ?? ''
     const target = mergeItem(nodes, { ...node, entryId }, existing =>
-      existing.label === node.label && existing.entryId === entryId)
+      existing.label === node.label && existing.entryId === entryId && existing.shape === node.shape)
     nodeIds.set(node.id, target.id)
   }
   for (const edge of added.graph.edges) {
@@ -349,7 +360,8 @@ export function buildMarkdown(raw, worldName, { wikilinks = false } = {}) {
   const inbox = archive.inbox.map(idea => `- ${idea.text}`).join('\n')
   const entryNames = new Map(archive.entries.map(entry => [entry.id, entry.name]))
   const maps = archive.maps.map(map => {
-    const details = [map.source, map.era, map.year, map.scalePerWidth && `${map.scalePerWidth} ${map.scaleUnit} across`]
+    const width = number(map.scaleWidth) || map.scalePerWidth
+    const details = [map.source, map.era, map.year, width && `${width} ${map.scaleUnit} across`]
       .filter(Boolean).join(' · ')
     const pins = map.pins.map(pin => `- ${entryNames.get(pin.entryId || pin.id)} (${pin.x}%, ${pin.y}%)`).join('\n')
     return [`### ${map.name}`, details, map.description, pins].filter(Boolean).join('\n\n')

@@ -86,7 +86,7 @@ test('malformed optional data cannot break maps, graph or inbox rendering', () =
     entries: [port], inbox: [null, 'The ferryman', { text: {} }], maps: [null, {
       src: 'shore.png', pins: [null, pin, { id: 'gone', x: 30, y: 30 }, { id: 'p', x: 'oops' }],
     }],
-    graph: { nodes: [null, { id: 'a', shape: 'bad', entryId: 'gone', x: 'bad' }],
+    graph: { nodes: [null, { id: 'a', shape: {}, entryId: 'gone', x: 'bad' }],
       edges: [null, { from: 'a', to: 'gone' }] },
   }))
   assert.deepEqual(archive.maps[0].pins, [pin])
@@ -95,6 +95,33 @@ test('malformed optional data cannot break maps, graph or inbox rendering', () =
   assert.equal(archive.graph.nodes[0].entryId, '')
   assert.ok(Number.isFinite(archive.graph.nodes[0].x))
   assert.deepEqual(archive.graph.edges, [])
+})
+
+test('calendar, custom graph shapes, edge styling and pin metadata survive import and merge', () => {
+  const calendar = {
+    epochName: 'Soundings', eras: [{ name: 'Before' }], weekdays: ['High', 'Low'],
+    months: [{ name: 'Pearfall', days: 30 }], moons: [{ name: 'Amber', cycle: 12 }],
+  }
+  const annotated = { ...pin, pinId: 'quay', note: 'East stair', category: 'port' }
+  const map = { id: 'east', src: 'east.png', scaleWidth: 500, scaleUnit: 'leagues', pins: [annotated] }
+  const shapes = ['faction', 'event', 'custom-symbol']
+  const nodes = shapes.map(shape => ({ id: shape, shape }))
+  const edge = { id: 'link', from: 'faction', to: 'event', style: 'dashed', direction: 'both' }
+  const raw = { entries: [port], calendar, maps: [map], graph: { nodes, edges: [edge] } }
+  const { archive } = core.parseArchiveJson(JSON.stringify({ version: 2, archive: raw }))
+  const current = { entries: [port], maps: [{ id: map.id, src: map.src, pins: [pin] }] }
+  const merged = core.mergeArchives(current, archive)
+  for (const value of [core.normalizeArchive(raw), archive, merged]) {
+    assert.deepEqual(value.calendar, calendar)
+    assert.deepEqual(value.graph.nodes.map(node => node.shape), shapes)
+    assert.equal(value.graph.edges[0].style, edge.style)
+    assert.equal(value.graph.edges[0].direction, edge.direction)
+    assert.equal(value.map.scaleWidth, map.scaleWidth)
+    assert.equal(value.map.scaleUnit, map.scaleUnit)
+    assert.deepEqual(value.pins, [annotated])
+  }
+  assert.deepEqual(core.mergeArchives(merged, archive), merged)
+  assert.equal(core.mergeArchives({ calendar: { epochName: 'Local' } }, archive).calendar.epochName, 'Local')
 })
 
 test('merge keeps local entries, remaps duplicate names in pins and graph, and is repeatable', () => {
