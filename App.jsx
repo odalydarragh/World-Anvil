@@ -9,6 +9,7 @@ import {
   normalizeEntry,
   parseArchiveJson,
   questionsFor,
+  sortOrder,
 } from './archive.js'
 import {
   createWorld,
@@ -17,15 +18,16 @@ import {
   hydrateWorldMedia,
   listWorlds,
   loadWorldData,
+  mergeHydratedMedia,
   renameWorld,
   saveWorldData,
   setActiveWorldId,
 } from './storage.js'
 import { createSampleWorld } from './sampleWorld.js'
 import { exportAlmanacHtml } from './almanac.js'
-import { sampleFantasyCalendar } from './calendar.js'
 import { CaptureDialog, EntryEditor } from './Dialogs'
 import { CommandPalette } from './CommandPalette.jsx'
+import { ShortcutsDialog } from './ShortcutsDialog.jsx'
 import EntryDetail from './EntryDetail'
 import Graph from './Graph'
 import HealthView from './HealthView.jsx'
@@ -50,22 +52,90 @@ const navigation = [
 
 const validViews = new Set(['overview', 'entries', 'timeline', 'calendar', 'map', 'graph', 'inbox', 'questions', 'health'])
 
-function parseHashRoute(entries) {
-  const raw = window.location.hash.replace(/^#\/?/, '')
-  if (!raw) return { view: 'overview', id: null }
-  if (raw.startsWith('entry/')) {
-    const id = decodeURIComponent(raw.slice(6))
-    if (entries.some(entry => entry.id === id)) return { view: 'detail', id }
-    return { view: 'entries', id: null }
+function safeDecode(value) {
+  try {
+    return decodeURIComponent(value)
+  } catch {
+    return ''
   }
-  if (validViews.has(raw)) return { view: raw, id: null }
-  return { view: 'overview', id: null }
 }
 
-function hashForPage(view, id) {
+function parseHashRoute(entries) {
+  const raw = window.location.hash.replace(/^#\/?/, '')
+  if (!raw) return { view: 'overview', id: null, focusEntryId: '', redirected: false }
+  if (raw.startsWith('entry/')) {
+    const id = safeDecode(raw.slice(6))
+    if (id && entries.some(entry => entry.id === id)) return { view: 'detail', id, focusEntryId: '', redirected: false }
+    return { view: 'entries', id: null, focusEntryId: '', redirected: true }
+  }
+  if (raw.startsWith('graph/')) {
+    const focusEntryId = safeDecode(raw.slice(6))
+    return { view: 'graph', id: null, focusEntryId, redirected: false }
+  }
+  if (raw.startsWith('map/')) {
+    const focusEntryId = safeDecode(raw.slice(4))
+    return { view: 'map', id: null, focusEntryId, redirected: false }
+  }
+  if (validViews.has(raw)) return { view: raw, id: null, focusEntryId: '', redirected: false }
+  return { view: 'overview', id: null, focusEntryId: '', redirected: true }
+}
+
+function hashForPage(view, id, focusEntryId = '') {
   if (view === 'detail' && id) return `#entry/${encodeURIComponent(id)}`
+  if (view === 'graph' && focusEntryId) return `#graph/${encodeURIComponent(focusEntryId)}`
+  if (view === 'map' && focusEntryId) return `#map/${encodeURIComponent(focusEntryId)}`
   if (validViews.has(view)) return `#${view}`
   return ''
+}
+
+function hasAnyContent(archive) {
+  return Boolean(
+    archive.entries?.length ||
+    archive.inbox?.length ||
+    archive.maps?.length ||
+    archive.graph?.nodes?.length ||
+    archive.calendar?.eras?.length ||
+    archive.calendar?.months?.length
+  )
+}
+
+function ImportBackupDialog({ pending, worldName, onMerge, onReplace, onCancel }) {
+  const ref = useRef(null)
+
+  useLayoutEffect(() => {
+    const dialog = ref.current
+    if (!dialog) return undefined
+    if (pending) {
+      if (!dialog.open) dialog.showModal()
+    } else if (dialog.open) {
+      dialog.close()
+    }
+    return undefined
+  }, [pending])
+
+  if (!pending) return null
+
+  return (
+    <dialog
+      ref={ref}
+      aria-labelledby="import-backup-title"
+      onClose={onCancel}
+      onClick={event => { if (event.target === event.currentTarget) onCancel() }}
+    >
+      <h2 id="import-backup-title">Import backup</h2>
+      <p>
+        Found <strong>{pending.archive.entries.length}</strong>{' '}
+        {pending.archive.entries.length === 1 ? 'entry' : 'entries'} in{' '}
+        <strong>{pending.worldName || pending.fileName}</strong>. How would you like to import into{' '}
+        <strong>{worldName}</strong>?
+      </p>
+      <div className="dialogactions">
+        <button type="button" className="btn" onClick={onCancel}>Cancel</button>
+        <button type="button" className="btn" onClick={onReplace}>Replace world</button>
+        <button type="button" className="btn primary" onClick={onMerge}>Merge into world</button>
+      </div>
+    </dialog>
+  )
 }
 
 function ArchiveNavigation({
@@ -85,6 +155,7 @@ function ArchiveNavigation({
   onExportAlmanac,
   onExportJson,
   onImportJsonClick,
+  onOpenShortcuts,
 }) {
   return (
     <>
@@ -124,6 +195,8 @@ function ArchiveNavigation({
             <button type="button" onClick={onExportAlmanac}>Export HTML Almanac</button>
             <button type="button" onClick={onExportJson}>Export JSON backup</button>
             <button type="button" onClick={onImportJsonClick}>Import JSON backup</button>
+            <hr className="sidebar-rule" />
+            <button type="button" onClick={onOpenShortcuts}>Keyboard shortcuts (?)</button>
           </div>
         </details>
       </nav>
@@ -135,13 +208,27 @@ export default function App() {
   const [worlds, setWorlds] = useState(listWorlds)
   const [activeWorldId, setActiveWorldIdState] = useState(getActiveWorldId)
   const activeWorldIdRef = useRef(activeWorldId)
+  const worldGenRef = useRef(0)
   const [archive, setArchive] = useState(() => loadWorldData(getActiveWorldId()))
   const archiveRef = useRef(archive)
-  const [page, setPage] = useState(() => ({ ...parseHashRoute(archive.entries), revision: 0, timelineEra: '' }))
+  const [page, setPage] = useState(() => {
+    const initial = parseHashRoute(archive.entries)
+    return {
+      view: initial.view,
+      id: initial.id,
+      revision: 0,
+      timelineEra: '',
+      focusEntryId: initial.focusEntryId,
+      focusRequestKey: initial.focusEntryId ? 1 : 0,
+      redirected: initial.redirected,
+    }
+  })
   const [filters, setFilters] = useState({ query: '', type: '', region: '', era: '', status: '', tag: '' })
   const [capturing, setCapturing] = useState(false)
   const [captureDraft, setCaptureDraft] = useState('')
   const [paletteOpen, setPaletteOpen] = useState(false)
+  const [shortcutsOpen, setShortcutsOpen] = useState(false)
+  const [pendingImport, setPendingImport] = useState(null)
   const [toast, setToast] = useState({ message: '', undo: null })
   const [railVisible, setRailVisible] = useState(true)
   const [menuOpen, setMenuOpen] = useState(false)
@@ -161,10 +248,14 @@ export default function App() {
   useEffect(() => {
     let cancelled = false
     const worldId = activeWorldId
+    const generation = worldGenRef.current
     hydrateWorldMedia(loadWorldData(worldId)).then(hydrated => {
-      if (cancelled || activeWorldIdRef.current !== worldId) return
-      archiveRef.current = hydrated
-      setArchive(hydrated)
+      if (cancelled || activeWorldIdRef.current !== worldId || worldGenRef.current !== generation) return
+      const merged = mergeHydratedMedia(archiveRef.current, hydrated)
+      if (merged !== archiveRef.current) {
+        archiveRef.current = merged
+        setArchive(merged)
+      }
     })
     return () => { cancelled = true }
   }, [activeWorldId])
@@ -176,22 +267,31 @@ export default function App() {
   }, [page.revision])
 
   useEffect(() => {
-    const nextHash = hashForPage(page.view, page.id)
+    const nextHash = hashForPage(page.view, page.id, page.focusEntryId)
     if (nextHash && window.location.hash !== nextHash) {
       try {
-        window.history.pushState(null, '', nextHash)
+        if (page.redirected) window.history.replaceState(null, '', nextHash)
+        else window.history.pushState(null, '', nextHash)
       } catch {
         // Ignore restricted history environments.
       }
     }
-  }, [page.view, page.id])
+  }, [page.view, page.id, page.focusEntryId, page.redirected])
 
   useEffect(() => {
     function onHashChange() {
       const next = parseHashRoute(archiveRef.current.entries)
-      setPage(previous => previous.view === next.view && previous.id === next.id
+      setPage(previous => previous.view === next.view && previous.id === next.id && previous.focusEntryId === next.focusEntryId
         ? previous
-        : { ...next, revision: previous.revision + 1, timelineEra: '' })
+        : {
+            view: next.view,
+            id: next.id,
+            revision: previous.revision + 1,
+            timelineEra: '',
+            focusEntryId: next.focusEntryId,
+            focusRequestKey: next.focusEntryId ? previous.focusRequestKey + 1 : previous.focusRequestKey,
+            redirected: next.redirected,
+          })
     }
     window.addEventListener('hashchange', onHashChange)
     return () => window.removeEventListener('hashchange', onHashChange)
@@ -206,17 +306,6 @@ export default function App() {
     return () => desktop.removeEventListener('change', closeOnDesktop)
   }, [])
 
-  useEffect(() => {
-    function onKeyDown(event) {
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
-        event.preventDefault()
-        setPaletteOpen(open => !open)
-      }
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [])
-
   const notify = useCallback((message, undo = null) => {
     clearTimeout(toastTimer.current)
     setToast({ message, undo })
@@ -224,25 +313,42 @@ export default function App() {
   }, [])
 
   const updateArchive = useCallback((update, message, undo = null) => {
-    const previous = archiveRef.current
-    const next = normalizeArchive(update(previous))
+    const worldId = activeWorldIdRef.current
+    const generation = worldGenRef.current
+    const next = normalizeArchive(update(archiveRef.current))
     archiveRef.current = next
     setArchive(next)
-    const worldId = activeWorldIdRef.current
     saveWorldData(worldId, next).then(saved => {
+      if (activeWorldIdRef.current !== worldId || worldGenRef.current !== generation) return
       if (!saved) {
         notify('Browser storage is full or unavailable; changes last for this session only.')
       } else if (message) {
-        notify(message, undo ? () => undo(previous) : null)
+        notify(message, undo ? () => {
+          if (activeWorldIdRef.current === worldId && worldGenRef.current === generation) undo()
+        } : null)
       }
       setWorlds(listWorlds())
     })
+    return next
   }, [notify])
 
   const navigate = useCallback((view, id = null, extra = {}) => {
     menu.current?.close()
-    setPage(previous => previous.view === view && previous.id === id && !extra.timelineEra ? previous
-      : { view, id, revision: previous.revision + 1, timelineEra: extra.timelineEra ?? '' })
+    setPage(previous => {
+      const nextEra = extra.timelineEra ?? ''
+      const nextFocusId = extra.focusEntryId ?? ''
+      const hasExtra = Boolean(extra.timelineEra || extra.focusEntryId)
+      if (!hasExtra && previous.view === view && previous.id === id && !previous.focusEntryId) return previous
+      return {
+        view,
+        id,
+        revision: previous.revision + 1,
+        timelineEra: nextEra,
+        focusEntryId: nextFocusId,
+        focusRequestKey: nextFocusId ? previous.focusRequestKey + 1 : previous.focusRequestKey,
+        redirected: false,
+      }
+    })
   }, [])
 
   const openEntry = useCallback(id => {
@@ -251,27 +357,89 @@ export default function App() {
 
   const edit = useCallback((initial = {}, ideaId = null) => {
     menu.current?.close()
-    setPage(({ view, id, revision }) => ({
-      view: 'editor', id: null, revision: revision + 1,
-      editor: { initial, ideaId, returnPage: { view, id } },
-    }))
+    setPage(previous => {
+      const returnPage = previous.view === 'editor' && previous.editor?.returnPage
+        ? previous.editor.returnPage
+        : { view: previous.view, id: previous.id }
+      return {
+        view: 'editor',
+        id: null,
+        revision: previous.revision + 1,
+        timelineEra: '',
+        focusEntryId: '',
+        focusRequestKey: previous.focusRequestKey,
+        redirected: false,
+        editor: { initial, ideaId, returnPage },
+      }
+    })
   }, [])
 
+  useEffect(() => {
+    function onKeyDown(event) {
+      if (event.repeat) return
+      const key = event.key.toLowerCase()
+      if ((event.metaKey || event.ctrlKey) && key === 'k') {
+        event.preventDefault()
+        setPaletteOpen(open => !open)
+        return
+      }
+      if (event.metaKey || event.ctrlKey || event.altKey) return
+      const target = event.target
+      if (target?.closest?.('input, textarea, select, [contenteditable="true"]')) return
+      if (document.querySelector('dialog[open]')) return
+      if (event.key === '?') {
+        event.preventDefault()
+        setShortcutsOpen(true)
+      } else if (key === 'n' && page.view !== 'editor') {
+        event.preventDefault()
+        edit()
+      } else if (key === 'c') {
+        event.preventDefault()
+        setCapturing(true)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [edit, page.view])
+
   function cancelEdit() {
-    const { view, id } = page.editor.returnPage
-    navigate(view, id)
+    const { view, id } = page.editor?.returnPage ?? { view: 'overview', id: null }
+    navigate(view === 'editor' ? 'overview' : view, id)
   }
 
   function saveEntry(values) {
     const entry = normalizeEntry({ ...values, id: values.id ?? crypto.randomUUID(), updated: Date.now() })
+    updateArchive(previous => {
+      const exists = previous.entries.some(item => item.id === entry.id)
+      return {
+        ...previous,
+        entries: exists
+          ? previous.entries.map(item => item.id === entry.id ? entry : item)
+          : [...previous.entries, entry],
+        inbox: previous.inbox.filter(idea => idea.id !== page.editor?.ideaId),
+      }
+    }, 'Entry saved')
+    navigate('detail', entry.id)
+  }
+
+  function quickCreateEntry({ name, type = 'Other lore', region = '' }) {
+    const trimmed = String(name ?? '').trim()
+    if (!trimmed) return null
+    const existing = archiveRef.current.entries.find(entry => entry.name.toLowerCase() === trimmed.toLowerCase())
+    if (existing) return existing
+    const created = normalizeEntry({
+      id: crypto.randomUUID(),
+      name: trimmed,
+      type,
+      region,
+      status: 'Idea',
+      updated: Date.now(),
+    })
     updateArchive(previous => ({
       ...previous,
-      entries: values.id
-        ? previous.entries.map(item => item.id === values.id ? entry : item)
-        : [...previous.entries, entry],
-      inbox: previous.inbox.filter(idea => idea.id !== page.editor?.ideaId),
-    }), 'Entry saved')
-    navigate('detail', entry.id)
+      entries: [...previous.entries, created],
+    }), `Created ${created.name}`)
+    return created
   }
 
   function saveCapture(text) {
@@ -317,6 +485,9 @@ export default function App() {
   }
 
   function resolveEntryQuestion(entryId, questionIndex) {
+    const targetEntry = archiveRef.current.entries.find(entry => entry.id === entryId)
+    const removedQuestion = targetEntry?.questions?.[questionIndex]
+    if (removedQuestion === undefined) return
     updateArchive(
       previous => ({
         ...previous,
@@ -325,8 +496,63 @@ export default function App() {
           : entry),
       }),
       'Question resolved',
-      snapshot => updateArchive(() => snapshot, 'Restored question'),
+      () => updateArchive(previous => ({
+        ...previous,
+        entries: previous.entries.map(entry => {
+          if (entry.id !== entryId) return entry
+          const restored = [...entry.questions]
+          restored.splice(Math.min(questionIndex, restored.length), 0, removedQuestion)
+          return { ...entry, questions: restored, updated: Date.now() }
+        }),
+      }), 'Restored question'),
     )
+  }
+
+  function addReciprocalRelation(linkedId, sourceEntry, relation) {
+    const target = archiveRef.current.entries.find(entry => entry.id === linkedId)
+    if (!target) return
+    const reciprocal = {
+      kind: relation.kind ? `Related (${relation.kind})` : 'Related to',
+      target: sourceEntry.name,
+      when: relation.when || '',
+    }
+    updateArchive(
+      previous => ({
+        ...previous,
+        entries: previous.entries.map(entry => entry.id === linkedId
+          ? { ...entry, relations: [...entry.relations, reciprocal], updated: Date.now() }
+          : entry),
+      }),
+      `Added reverse link on ${target.name}`,
+      () => updateArchive(previous => ({
+        ...previous,
+        entries: previous.entries.map(entry => entry.id === linkedId
+          ? { ...entry, relations: entry.relations.filter(item => item !== reciprocal), updated: Date.now() }
+          : entry),
+      }), 'Removed reverse link'),
+    )
+  }
+
+  function filterEncyclopediaBy(facet) {
+    setFilters({ query: '', type: '', region: '', era: '', status: '', tag: '', ...facet })
+    navigate('entries')
+  }
+
+  function nudgeTimelineOrder(eraEvents, index, delta) {
+    const swapIndex = index + delta
+    if (swapIndex < 0 || swapIndex >= eraEvents.length) return
+    const ordered = [...eraEvents]
+    const [moved] = ordered.splice(index, 1)
+    ordered.splice(swapIndex, 0, moved)
+    const numericOrders = ordered.map(sortOrder).filter(Number.isFinite)
+    const base = numericOrders.length ? Math.floor(Math.min(...numericOrders)) : 1
+    const nextOrders = new Map(ordered.map((entry, idx) => [entry.id, base + idx]))
+    updateArchive(previous => ({
+      ...previous,
+      entries: previous.entries.map(entry => nextOrders.has(entry.id)
+        ? { ...entry, order: nextOrders.get(entry.id), updated: Date.now() }
+        : entry),
+    }), 'Timeline order updated')
   }
 
   function exportSingleEntry(entry) {
@@ -413,6 +639,7 @@ export default function App() {
   }
 
   function switchWorld(worldId) {
+    worldGenRef.current += 1
     setActiveWorldId(worldId)
     activeWorldIdRef.current = worldId
     setActiveWorldIdState(worldId)
@@ -420,6 +647,8 @@ export default function App() {
     archiveRef.current = loaded
     setArchive(loaded)
     setFilters({ query: '', type: '', region: '', era: '', status: '', tag: '' })
+    setCaptureDraft('')
+    setPendingImport(null)
     navigate('overview')
     const chosen = listWorlds().find(world => world.id === worldId)
     if (chosen) notify(`Switched to ${chosen.name}`)
@@ -435,8 +664,7 @@ export default function App() {
 
   async function handleLoadSampleWorld() {
     const sample = createSampleWorld()
-    sample.calendar = sampleFantasyCalendar()
-    if (archiveRef.current.entries.length === 0) {
+    if (!hasAnyContent(archiveRef.current) && worldName === 'My World') {
       renameWorld(activeWorldIdRef.current, sample.worldName || 'The Glass-Tide Reach')
       setWorlds(listWorlds())
       updateArchive(() => sample, 'Loaded The Glass-Tide Reach sample world')
@@ -459,6 +687,8 @@ export default function App() {
     if (worlds.length <= 1) return
     if (!window.confirm(`Delete "${worldName}" and all its entries, maps, and graph data? This cannot be undone.`)) return
     const deletingId = activeWorldIdRef.current
+    const deletedName = worldName
+    worldGenRef.current += 1
     await deleteWorld(deletingId)
     const remaining = listWorlds()
     setWorlds(remaining)
@@ -468,28 +698,47 @@ export default function App() {
     const loaded = loadWorldData(nextId)
     archiveRef.current = loaded
     setArchive(loaded)
+    setFilters({ query: '', type: '', region: '', era: '', status: '', tag: '' })
+    setCaptureDraft('')
+    setPendingImport(null)
     navigate('overview')
-    notify(`Deleted ${worldName}`)
+    notify(`Deleted ${deletedName}`)
   }
 
   async function handleImportJson(event) {
     const file = event.target.files?.[0]
     event.target.value = ''
     if (!file) return
+    const originWorldId = activeWorldIdRef.current
+    const originGen = worldGenRef.current
     try {
-      const { archive: incoming, worldName: importedName } = parseArchiveJson(await file.text())
-      const hasExisting = archiveRef.current.entries.length > 0
-      const shouldMerge = hasExisting
-        ? window.confirm(`Merge "${importedName || file.name}" into ${worldName}?\n\nOK = Merge with existing entries\nCancel = Replace this world completely`)
-        : false
-      updateArchive(
-        previous => shouldMerge ? mergeArchives(previous, incoming) : incoming,
-        shouldMerge
-          ? `Merged ${incoming.entries.length} entries from backup.`
-          : `Restored ${incoming.entries.length} entries from backup.`,
-      )
+      const parsed = parseArchiveJson(await file.text())
+      if (activeWorldIdRef.current !== originWorldId || worldGenRef.current !== originGen) return
+      if (!hasAnyContent(archiveRef.current)) {
+        updateArchive(() => parsed.archive, `Restored ${parsed.archive.entries.length} entries from backup.`)
+        return
+      }
+      setPendingImport({ ...parsed, fileName: file.name })
     } catch (error) {
       notify(error instanceof Error ? error.message : 'Could not import that backup file.')
+    }
+  }
+
+  function applyPendingImport(mode) {
+    if (!pendingImport) return
+    const { archive: incoming } = pendingImport
+    setPendingImport(null)
+    if (mode === 'merge') {
+      updateArchive(
+        previous => mergeArchives(previous, incoming),
+        `Merged ${incoming.entries.length} entries from backup.`,
+      )
+    } else {
+      updateArchive(
+        () => incoming,
+        `Replaced world with ${incoming.entries.length} entries from backup.`,
+      )
+      navigate('overview')
     }
   }
 
@@ -517,6 +766,7 @@ export default function App() {
 
   const isPinnedOnMap = id => (archive.maps ?? []).some(map =>
     (map.pins ?? []).some(pin => (pin.entryId || pin.id) === id))
+  const isLinkedOnGraph = id => (archive.graph?.nodes ?? []).some(node => node.entryId === id)
 
   let content
   switch (page.view) {
@@ -548,7 +798,11 @@ export default function App() {
           resolveQuestion={index => resolveEntryQuestion(current.id, index)}
           exportEntry={exportSingleEntry}
           pinnedOnMap={isPinnedOnMap(current.id)}
-          openOnMap={() => navigate('map')}
+          openOnMap={entryId => navigate('map', null, { focusEntryId: entryId })}
+          linkedOnGraph={isLinkedOnGraph(current.id)}
+          openOnGraph={entryId => navigate('graph', null, { focusEntryId: entryId })}
+          onFilterBy={filterEncyclopediaBy}
+          onAddReciprocal={addReciprocalRelation}
         />
       ) : (
         <Encyclopedia entries={archive.entries} filters={filters} setFilters={setFilters} openEntry={openEntry} />
@@ -562,6 +816,7 @@ export default function App() {
         openEntry={openEntry}
         onAddEvent={initial => edit(initial)}
         onOpenCalendar={() => navigate('calendar')}
+        onNudgeOrder={nudgeTimelineOrder}
       />
       break
     case 'calendar':
@@ -597,11 +852,20 @@ export default function App() {
         }), 'Saved to inbox')}
         convert={idea => edit({ description: idea.text, status: 'Idea' }, idea.id)}
         appendToEntry={appendInboxToEntry}
-        remove={id => updateArchive(
-          previous => ({ ...previous, inbox: previous.inbox.filter(idea => idea.id !== id) }),
-          'Removed from inbox',
-          snapshot => updateArchive(() => snapshot, 'Restored idea'),
-        )}
+        remove={id => {
+          const removedIdea = archiveRef.current.inbox.find(item => item.id === id)
+          if (!removedIdea) return
+          updateArchive(
+            previous => ({ ...previous, inbox: previous.inbox.filter(idea => idea.id !== id) }),
+            'Removed from inbox',
+            () => updateArchive(previous => ({
+              ...previous,
+              inbox: previous.inbox.some(item => item.id === removedIdea.id)
+                ? previous.inbox
+                : [removedIdea, ...previous.inbox],
+            }), 'Restored idea'),
+          )
+        }}
       />
       break
     case 'map':
@@ -609,8 +873,11 @@ export default function App() {
         archive={archive}
         openEntry={openEntry}
         notify={notify}
+        focusEntryId={page.focusEntryId}
+        focusRequestKey={page.focusRequestKey}
         onUpdateMaps={updateMaps}
         onImportAzgaarEntities={importAzgaarEntities}
+        onQuickCreateEntry={quickCreateEntry}
       />
       break
     case 'graph':
@@ -618,6 +885,9 @@ export default function App() {
         graph={archive.graph}
         entries={archive.entries}
         openEntry={openEntry}
+        focusEntryId={page.focusEntryId}
+        focusRequestKey={page.focusRequestKey}
+        onQuickCreateEntry={quickCreateEntry}
         update={change => updateArchive(previous => ({
           ...previous,
           graph: change(previous.graph ?? { nodes: [], edges: [] }),
@@ -662,6 +932,10 @@ export default function App() {
       menu.current?.close()
       importInputRef.current?.click()
     },
+    onOpenShortcuts: () => {
+      menu.current?.close()
+      setShortcutsOpen(true)
+    },
   }
 
   return (
@@ -703,7 +977,8 @@ export default function App() {
         </main>
       </div>
       <dialog className="menu-dialog" id="archive-menu" ref={menu}
-        aria-labelledby="archive-menu-title" onClose={() => setMenuOpen(false)}>
+        aria-labelledby="archive-menu-title" onClose={() => setMenuOpen(false)}
+        onClick={event => { if (event.target === event.currentTarget) menu.current.close() }}>
         <div className="menu-heading">
           <h2 id="archive-menu-title">The World Archive</h2>
           <button className="btn" onClick={() => menu.current.close()} autoFocus>Close</button>
@@ -712,6 +987,14 @@ export default function App() {
       </dialog>
       {capturing && <CaptureDialog draft={captureDraft} setDraft={setCaptureDraft}
         onClose={() => setCapturing(false)} onSave={saveCapture} />}
+      <ImportBackupDialog
+        pending={pendingImport}
+        worldName={worldName}
+        onMerge={() => applyPendingImport('merge')}
+        onReplace={() => applyPendingImport('replace')}
+        onCancel={() => setPendingImport(null)}
+      />
+      <ShortcutsDialog open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
       <CommandPalette
         open={paletteOpen}
         onClose={() => setPaletteOpen(false)}
