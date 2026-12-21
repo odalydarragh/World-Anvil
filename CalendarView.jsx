@@ -234,18 +234,30 @@ export default function CalendarView({ calendar: rawCalendar, onSave, onJumpEra,
               <div className="calendar-calc">
                 <div className="formgrid">
                   <label>Year
-                    <input type="number" value={calcYear} onChange={event => setCalcYear(Number(event.target.value) || 0)} />
+                    <input type="number" step="1" min="-99999" max="99999" value={calcYear}
+                      onChange={event => {
+                        const parsed = Math.trunc(Number(event.target.value))
+                        if (Number.isFinite(parsed)) setCalcYear(Math.max(-99999, Math.min(99999, parsed)))
+                      }} />
                   </label>
                   <label>Month
-                    <select value={safeMonthIdx} onChange={event => setCalcMonth(Number(event.target.value))}>
+                    <select value={safeMonthIdx} onChange={event => {
+                      const nextIdx = Number(event.target.value)
+                      setCalcMonth(nextIdx)
+                      const nextMax = calendar.months[nextIdx]?.days ?? 1
+                      setCalcDay(prev => Math.max(1, Math.min(nextMax, prev)))
+                    }}>
                       {calendar.months.map((month, index) => (
                         <option key={month.id} value={index}>{index + 1}. {month.name} ({month.days}d)</option>
                       ))}
                     </select>
                   </label>
                   <label>Day (1–{activeMonth.days})
-                    <input type="number" min="1" max={activeMonth.days} value={safeDay}
-                      onChange={event => setCalcDay(Number(event.target.value) || 1)} />
+                    <input type="number" step="1" min="1" max={activeMonth.days} value={safeDay}
+                      onChange={event => {
+                        const parsed = Math.trunc(Number(event.target.value))
+                        if (Number.isFinite(parsed)) setCalcDay(Math.max(1, Math.min(activeMonth.days, parsed)))
+                      }} />
                   </label>
                 </div>
                 <div className="almanac-readout">

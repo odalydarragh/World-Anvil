@@ -39,12 +39,18 @@ export default function HealthView({ archive, openEntry, createPlaceholder }) {
             <div className="metric-card">
               <span className="eyebrow">Unresolved</span>
               <strong>{report.unresolvedMentions.length + report.unlinkedTargets.length}</strong>
-              <small>{report.unresolvedMentions.length} mentions · {report.unlinkedTargets.length} relations</small>
+              <small>
+                {report.unresolvedMentions.length} {report.unresolvedMentions.length === 1 ? 'mention' : 'mentions'} ·{' '}
+                {report.unlinkedTargets.length} {report.unlinkedTargets.length === 1 ? 'relation' : 'relations'}
+              </small>
             </div>
             <div className="metric-card">
               <span className="eyebrow">Needs polish</span>
               <strong>{report.stubs.length + report.orphans.length}</strong>
-              <small>{report.stubs.length} stubs · {report.orphans.length} orphans</small>
+              <small>
+                {report.stubs.length} {report.stubs.length === 1 ? 'stub' : 'stubs'} ·{' '}
+                {report.orphans.length} {report.orphans.length === 1 ? 'orphan' : 'orphans'}
+              </small>
             </div>
           </div>
 

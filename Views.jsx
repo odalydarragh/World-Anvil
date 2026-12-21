@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useState } from 'react'
 import { statuses, sortOrder } from './archive'
 import { types } from './data'
 import { profileValues } from './character'
@@ -7,6 +7,26 @@ import { randomPrompt } from './prompts.js'
 import WorldMap from './WorldMap.jsx'
 
 export { WorldMap }
+
+function cleanExcerpt(text, limit = 160) {
+  const plain = String(text ?? '')
+    .replace(/:::secret[^\n]*\n[\s\S]*?(?::::|$)/g, '')
+    .replace(/^#{1,3}\s+/gm, '')
+    .replace(/^>\s*/gm, '')
+    .replace(/\*\*([^*]+)\*\*|\*([^*]+)\*|`([^`]+)`/g, '$1$2$3')
+    .replace(/@(?=\S)/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (!plain) return 'No description yet.'
+  if (plain.length <= limit) return plain
+  const cut = plain.slice(0, limit)
+  const space = cut.lastIndexOf(' ')
+  return `${(space > limit * 0.6 ? cut.slice(0, space) : cut).trimEnd()}…`
+}
+
+function sortKeyName(name = '') {
+  return name.replace(/^(?:the|an?)\s+/i, '').trim() || name
+}
 
 export function PageHead({ title, subtitle, children }) {
   return (
@@ -127,7 +147,7 @@ export function Overview({
           <button type="button" className="pulse-item" onClick={() => navigate('graph')}>
             <span className="eyebrow">Knowledge graph</span>
             <strong>{graphCount}</strong>
-            <small>{archive.graph?.edges?.length ?? 0} connections</small>
+            <small>{archive.graph?.edges?.length ?? 0} {(archive.graph?.edges?.length ?? 0) === 1 ? 'connection' : 'connections'}</small>
           </button>
         </div>
       )}
@@ -211,8 +231,8 @@ export function Encyclopedia({ entries, filters, setFilters, openEntry }) {
     )
 
     return [...filtered].sort((a, b) => {
-      if (sortBy === 'name') return a.name.localeCompare(b.name)
-      if (sortBy === 'type') return a.type.localeCompare(b.type) || a.name.localeCompare(b.name)
+      if (sortBy === 'name') return sortKeyName(a.name).localeCompare(sortKeyName(b.name)) || a.name.localeCompare(b.name)
+      if (sortBy === 'type') return a.type.localeCompare(b.type) || sortKeyName(a.name).localeCompare(sortKeyName(b.name))
       if (sortBy === 'status') return statuses.indexOf(b.status) - statuses.indexOf(a.status) || a.name.localeCompare(b.name)
       if (sortBy === 'links') {
         const diff = (health.linkCounts.get(b.id)?.total ?? 0) - (health.linkCounts.get(a.id)?.total ?? 0)
@@ -234,8 +254,8 @@ export function Encyclopedia({ entries, filters, setFilters, openEntry }) {
         <label>Status<select aria-label="Filter by status" {...bind('status')}>
           <option value="">All statuses</option>{statuses.map(status => <option key={status}>{status}</option>)}
         </select></label>
-        <label>Region<input aria-label="Filter by region" {...bind('region')} /></label>
-        <label>Era<input aria-label="Filter by era" {...bind('era')} /></label>
+        <label>Region<input aria-label="Filter by region" placeholder="Any region" {...bind('region')} /></label>
+        <label>Era<input aria-label="Filter by era" placeholder="Any era" {...bind('era')} /></label>
         {allTags.length > 0 && (
           <label>Tag<select aria-label="Filter by tag" {...bind('tag')}>
             <option value="">All tags</option>{allTags.map(tag => <option key={tag}>{tag}</option>)}
@@ -279,19 +299,30 @@ export function Encyclopedia({ entries, filters, setFilters, openEntry }) {
           {found.map(entry => {
             const links = health.linkCounts.get(entry.id)?.total ?? 0
             return (
-              <button className="card" key={entry.id} onClick={() => openEntry(entry.id)}>
-                <span className="eyebrow">
-                  {entry.type} · {entry.status}
-                  {links > 0 && ` · ${links} ${links === 1 ? 'link' : 'links'}`}
-                </span>
-                <h3>{entry.name}</h3>
-                <p>{(entry.description || 'No description yet.').slice(0, 160)}{entry.description?.length > 160 && '…'}</p>
-                {entry.tags?.length > 0 && (
-                  <span className="card-tags">
-                    {entry.tags.slice(0, 4).map(tag => <span className="tag-pill" key={tag}>{tag}</span>)}
+              <article className="card card-article" key={entry.id}>
+                <button type="button" className="card-main" onClick={() => openEntry(entry.id)}>
+                  <span className="eyebrow">
+                    {entry.type} · {entry.status}
+                    {links > 0 && ` · ${links} ${links === 1 ? 'link' : 'links'}`}
                   </span>
+                  <h3>{entry.name}</h3>
+                  <p>{cleanExcerpt(entry.description, 160)}</p>
+                </button>
+                {entry.tags?.length > 0 && (
+                  <div className="card-tags">
+                    {entry.tags.slice(0, 4).map(tag => (
+                      <button
+                        type="button"
+                        className={`tag-pill tag-pill-btn${filters.tag === tag ? ' active' : ''}`}
+                        key={tag}
+                        onClick={() => setFilters({ ...filters, tag: filters.tag === tag ? '' : tag })}
+                      >
+                        #{tag}
+                      </button>
+                    ))}
+                  </div>
                 )}
-              </button>
+              </article>
             )
           })}
         </div>
@@ -309,23 +340,48 @@ export function Encyclopedia({ entries, filters, setFilters, openEntry }) {
   )
 }
 
-export function Timeline({ entries, calendar, initialEra = '', openEntry, onAddEvent, onOpenCalendar }) {
+export function Timeline({ entries, calendar, initialEra = '', openEntry, onAddEvent, onOpenCalendar, onNudgeOrder }) {
   const [query, setQuery] = useState('')
   const [eraFilter, setEraFilter] = useState(initialEra)
   const [reverse, setReverse] = useState(false)
 
-  const calendarEras = calendar?.eras ?? []
-  const allEras = useMemo(() => [...new Set([
-    ...calendarEras.map(era => era.name).filter(Boolean),
-    ...entries.map(entry => entry.era).filter(Boolean),
-  ])], [calendarEras, entries])
+  useEffect(() => {
+    setEraFilter(initialEra || '')
+  }, [initialEra])
 
+  const calendarEras = calendar?.eras ?? []
   const events = useMemo(() => {
     const list = entries
       .filter(entry => entry.type === 'History' || entry.date || entry.era)
       .sort((a, b) => sortOrder(a) - sortOrder(b) || a.name.localeCompare(b.name))
     return reverse ? [...list].reverse() : list
   }, [entries, reverse])
+
+  const eraCounts = useMemo(() => {
+    const counts = new Map()
+    for (const entry of events) {
+      if (entry.era) counts.set(entry.era, (counts.get(entry.era) ?? 0) + 1)
+    }
+    return counts
+  }, [events])
+
+  const allEras = useMemo(() => {
+    const seen = new Set()
+    const ordered = []
+    for (const era of calendarEras) {
+      if (era.name && !seen.has(era.name) && (eraCounts.get(era.name) > 0 || era.name === eraFilter)) {
+        seen.add(era.name)
+        ordered.push(era.name)
+      }
+    }
+    for (const entry of events) {
+      if (entry.era && !seen.has(entry.era)) {
+        seen.add(entry.era)
+        ordered.push(entry.era)
+      }
+    }
+    return ordered
+  }, [calendarEras, events, eraCounts, eraFilter])
 
   const matches = events.filter(entry =>
     [entry.name, entry.description, entry.era, entry.date, entry.region].join(' ').toLowerCase().includes(query.toLowerCase()) &&
@@ -334,13 +390,22 @@ export function Timeline({ entries, calendar, initialEra = '', openEntry, onAddE
 
   const groupedByEra = useMemo(() => {
     const groups = new Map()
+    const eraRank = new Map(calendarEras.map((era, index) => [era.name.toLowerCase(), index]))
     for (const entry of matches) {
       const key = entry.era || 'Unassigned era'
       if (!groups.has(key)) groups.set(key, [])
       groups.get(key).push(entry)
     }
-    return [...groups.entries()]
-  }, [matches])
+    const entriesList = [...groups.entries()].sort(([a], [b]) => {
+      if (a === 'Unassigned era') return 1
+      if (b === 'Unassigned era') return -1
+      const ra = eraRank.get(a.toLowerCase()) ?? Infinity
+      const rb = eraRank.get(b.toLowerCase()) ?? Infinity
+      if (ra !== rb) return reverse ? rb - ra : ra - rb
+      return 0
+    })
+    return entriesList
+  }, [matches, calendarEras, reverse])
 
   const eraMeta = name => calendarEras.find(era => era.name.toLowerCase() === name.toLowerCase())
 
@@ -364,7 +429,11 @@ export function Timeline({ entries, calendar, initialEra = '', openEntry, onAddE
           <label>Era
             <select aria-label="Filter by era" value={eraFilter} onChange={event => setEraFilter(event.target.value)}>
               <option value="">All eras</option>
-              {allEras.map(era => <option key={era} value={era}>{era}</option>)}
+              {allEras.map(era => (
+                <option key={era} value={era}>
+                  {era}{eraCounts.get(era) ? ` (${eraCounts.get(era)})` : ''}
+                </option>
+              ))}
             </select>
           </label>
         )}
@@ -387,14 +456,26 @@ export function Timeline({ entries, calendar, initialEra = '', openEntry, onAddE
                   {meta?.summary && <p className="subtle">{meta.summary}</p>}
                 </header>
                 <div className="timeline">
-                  {eraEvents.map(entry => (
+                  {eraEvents.map((entry, index) => (
                     <div className="event" key={entry.id}>
-                      <span className="eyebrow">
-                        {entry.date || 'Date not recorded'} · {entry.type}
-                        {entry.region && ` · ${entry.region}`}
-                      </span>
+                      <div className="event-top">
+                        <span className="eyebrow">
+                          {entry.date || 'Date not recorded'} · {entry.type}
+                          {entry.region && ` · ${entry.region}`}
+                        </span>
+                        {onNudgeOrder && eraEvents.length > 1 && (
+                          <div className="event-nudge">
+                            <button type="button" className="nudge-btn" disabled={index === 0}
+                              aria-label={`Move ${entry.name} earlier`} title="Move earlier"
+                              onClick={() => onNudgeOrder(eraEvents, index, -1)}>↑</button>
+                            <button type="button" className="nudge-btn" disabled={index === eraEvents.length - 1}
+                              aria-label={`Move ${entry.name} later`} title="Move later"
+                              onClick={() => onNudgeOrder(eraEvents, index, 1)}>↓</button>
+                          </div>
+                        )}
+                      </div>
                       <button className="textbtn event-title" onClick={() => openEntry(entry.id)}>{entry.name}</button>
-                      {entry.description && <p className="subtle">{entry.description.slice(0, 260)}{entry.description.length > 260 && '…'}</p>}
+                      {entry.description && <p className="subtle">{cleanExcerpt(entry.description, 260)}</p>}
                     </div>
                   ))}
                 </div>
