@@ -1,0 +1,190 @@
+.content.map-content { max-width: none; }
+.world-map { display: grid; gap: .75rem; }
+.world-map .pagehead { margin-bottom: .15rem; padding-bottom: .7rem; }
+.world-map .pagehead h1 { font-size: clamp(2.1rem, 4.4vw, 3.4rem); }
+
+.map-switcher, .map-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .5rem;
+}
+.map-tab {
+  min-height: 44px;
+  padding: .45rem .85rem;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  background: var(--paper);
+  color: var(--muted);
+}
+.map-tab.active {
+  border-color: var(--brass);
+  color: var(--text);
+  background: var(--raised);
+}
+.map-toolbar .map-zoom-controls {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: .35rem;
+  margin-inline-start: auto;
+}
+.map-toolbar .map-zoom-controls .btn { min-width: 44px; }
+
+.map-workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(15rem, 19rem);
+  gap: 1rem;
+  align-items: stretch;
+}
+.map-viewport {
+  position: relative;
+  min-height: min(72dvh, 46rem);
+  overflow: hidden;
+  border: 1px solid var(--line);
+  background:
+    radial-gradient(ellipse at 20% 0%, rgb(231 187 130 / .08), transparent 42%),
+    var(--paper);
+  cursor: grab;
+  touch-action: none;
+}
+.map-viewport.placing { cursor: crosshair; }
+.map-viewport:active { cursor: grabbing; }
+.map-viewport > .empty {
+  display: grid;
+  place-items: center;
+  min-height: inherit;
+  padding: 1.5rem;
+  text-align: center;
+}
+.map-stage {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform-origin: 0 0;
+  will-change: transform;
+}
+.map-stage img {
+  display: block;
+  max-width: none;
+  user-select: none;
+  pointer-events: none;
+}
+.map-route {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.map-route polyline {
+  fill: none;
+  stroke: var(--brass);
+  stroke-width: .45;
+  stroke-dasharray: 1.4 1.1;
+}
+.map-route circle { fill: var(--brass); }
+
+.map-pin {
+  position: absolute;
+  display: grid;
+  justify-items: center;
+  gap: .15rem;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  transform-origin: 50% 100%;
+}
+.map-pin-mark {
+  width: .95rem;
+  height: .95rem;
+  border: 2px solid var(--on-brass);
+  border-radius: 50% 50% 50% 0;
+  background: var(--pin-color, var(--brass));
+  transform: rotate(-45deg);
+  box-shadow: 0 0 0 1px rgb(20 26 26 / .45);
+}
+.map-pin-label {
+  max-width: 9.5rem;
+  padding: .12rem .4rem;
+  border: 1px solid var(--rule);
+  border-radius: 3px;
+  background: rgb(20 26 26 / .82);
+  font-size: .75rem;
+  font-weight: 650;
+  line-height: 1.2;
+}
+.map-pin.selected .map-pin-label,
+.map-pin:focus-visible .map-pin-label { border-color: var(--brass); }
+
+.pin-card {
+  position: absolute;
+  z-index: 3;
+  width: min(18.5rem, calc(100% - 1.2rem));
+  padding: .85rem .95rem 1rem;
+  border: 1px solid var(--brass);
+  border-radius: 3px;
+  background: var(--raised);
+  box-shadow: 0 .8rem 1.8rem rgb(0 0 0 / .35);
+}
+.pin-card h2 { font-size: 1.35rem; line-height: 1.15; margin: .2rem 0 .45rem; }
+.pin-card p { color: var(--muted); font-size: .88rem; }
+.pin-note { margin-top: .4rem; color: var(--text) !important; }
+.pin-card-actions { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .75rem; }
+.pin-card-actions .btn { min-height: 44px; font-size: .82rem; }
+
+.map-sidebar {
+  display: grid;
+  align-content: start;
+  gap: .75rem;
+  padding: .9rem;
+  border: 1px solid var(--rule);
+  background: var(--paper);
+}
+.map-sidebar h2 { font-size: 1.35rem; }
+.pin-list { display: grid; gap: .2rem; max-height: 28rem; overflow: auto; }
+.pin-list-item {
+  display: grid;
+  grid-template-columns: .7rem minmax(0, 1fr);
+  align-items: center;
+  gap: .6rem;
+  width: 100%;
+  min-height: 44px;
+  padding: .4rem .35rem;
+  border: 0;
+  border-bottom: 1px solid var(--rule);
+  background: transparent;
+  text-align: left;
+}
+.pin-list-item.active { background: var(--raised); }
+.pin-list-item strong { display: block; font: 1.05rem/1.2 var(--display); }
+.pin-list-item small { color: var(--muted); }
+.pin-swatch { width: .7rem; height: .7rem; border-radius: 50%; border: 1px solid var(--on-brass); }
+.measure-readout { display: grid; gap: .35rem; padding-top: .4rem; border-top: 1px solid var(--rule); }
+.measure-readout p { color: var(--muted); }
+
+.map-dialog.wide-dialog { width: min(52rem, calc(100% - 1.6rem)); }
+.azgaar-checklists {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: .85rem;
+  margin-top: .85rem;
+}
+.azgaar-checklists fieldset {
+  min-width: 0;
+  margin: 0;
+  padding: .7rem;
+  border: 1px solid var(--rule);
+}
+.azgaar-checklists legend { padding: 0 .25rem; font: 1.1rem/1.2 var(--display); }
+.azgaar-checklists .check-field { align-items: start; width: 100%; }
+
+@media (hover: hover) {
+  .map-tab:hover, .pin-list-item:hover { background: var(--raised); color: var(--text); }
+}
+@media (max-width: 900px) {
+  .map-workspace, .azgaar-checklists { grid-template-columns: 1fr; }
+  .map-toolbar .map-zoom-controls { margin-inline-start: 0; }
+}
