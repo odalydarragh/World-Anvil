@@ -9,6 +9,11 @@
   align-items: center;
   gap: .5rem;
 }
+.map-tablist {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .5rem;
+}
 .map-tab {
   min-height: 44px;
   padding: .45rem .85rem;
@@ -17,7 +22,8 @@
   background: var(--paper);
   color: var(--muted);
 }
-.map-tab.active {
+.map-tab.active,
+.map-tab[aria-pressed="true"] {
   border-color: var(--brass);
   color: var(--text);
   background: var(--raised);
@@ -36,6 +42,7 @@
   gap: 1rem;
   align-items: stretch;
 }
+.map-column { position: relative; min-width: 0; }
 .map-viewport {
   position: relative;
   min-height: min(72dvh, 46rem);
@@ -44,11 +51,17 @@
   background:
     radial-gradient(ellipse at 20% 0%, rgb(231 187 130 / .08), transparent 42%),
     var(--paper);
+  cursor: auto;
+  touch-action: auto;
+}
+.map-viewport.has-map {
   cursor: grab;
   touch-action: none;
 }
-.map-viewport.placing { cursor: crosshair; }
-.map-viewport:active { cursor: grabbing; }
+.map-viewport.placing,
+.map-viewport.placing:active { cursor: crosshair; }
+.map-viewport.has-map:active { cursor: grabbing; }
+.map-viewport.placing.has-map:active { cursor: crosshair; }
 .map-viewport > .empty {
   display: grid;
   place-items: center;
@@ -56,12 +69,32 @@
   padding: 1.5rem;
   text-align: center;
 }
+.map-loading { margin: 0; }
+.map-viewport > .mapbox {
+  width: 100%;
+  min-height: inherit;
+  align-content: center;
+  justify-items: center;
+  gap: .9rem;
+  border: 0;
+  background: transparent;
+  padding: 1.5rem;
+}
+.map-viewport > .mapbox > .empty {
+  max-width: 28rem;
+  min-height: 0;
+  padding: 0;
+}
+
 .map-stage {
   position: absolute;
   top: 0;
   left: 0;
   transform-origin: 0 0;
-  will-change: transform;
+}
+.map-stage-pending { visibility: hidden; }
+.map-viewport.smoothing .map-stage {
+  transition: transform 320ms ease;
 }
 .map-stage img {
   display: block;
@@ -86,16 +119,26 @@
 
 .map-pin {
   position: absolute;
+  z-index: 2;
   display: grid;
   justify-items: center;
   gap: .15rem;
+  box-sizing: border-box;
+  width: max-content;
   min-width: 44px;
   min-height: 44px;
-  padding: 0;
+  padding: .2rem .35rem .15rem;
   border: 0;
   background: transparent;
   color: var(--text);
-  transform-origin: 50% 100%;
+  transform: translate(-50%, -100%);
+}
+button.map-pin,
+button.map-pin:not(:disabled):active {
+  transform: translate(-50%, -100%);
+}
+.map-viewport.smoothing button.map-pin {
+  transition: left 320ms ease, top 320ms ease;
 }
 .map-pin-mark {
   width: .95rem;
@@ -115,6 +158,7 @@
   font-size: .75rem;
   font-weight: 650;
   line-height: 1.2;
+  text-align: center;
 }
 .map-pin.selected .map-pin-label,
 .map-pin:focus-visible .map-pin-label { border-color: var(--brass); }
@@ -122,17 +166,48 @@
 .pin-card {
   position: absolute;
   z-index: 3;
+  display: flex;
+  flex-direction: column;
   width: min(18.5rem, calc(100% - 1.2rem));
-  padding: .85rem .95rem 1rem;
+  max-height: min(22rem, calc(100% - 1rem));
+  padding: 0;
+  overflow: hidden;
   border: 1px solid var(--brass);
   border-radius: 3px;
   background: var(--raised);
   box-shadow: 0 .8rem 1.8rem rgb(0 0 0 / .35);
 }
+.pin-card-body {
+  overflow: auto;
+  overscroll-behavior: contain;
+  min-height: 0;
+  max-height: 12.5rem;
+  padding: .85rem .95rem .7rem;
+}
 .pin-card h2 { font-size: 1.35rem; line-height: 1.15; margin: .2rem 0 .45rem; }
 .pin-card p { color: var(--muted); font-size: .88rem; }
-.pin-note { margin-top: .4rem; color: var(--text) !important; }
-.pin-card-actions { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .75rem; }
+.pin-excerpt {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+.pin-tags { margin-top: .55rem; }
+.pin-note {
+  margin-top: .55rem;
+  color: var(--text) !important;
+  white-space: pre-wrap;
+}
+.pin-card-actions {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  gap: .4rem;
+  margin-top: 0;
+  padding: .7rem .95rem .9rem;
+  border-top: 1px solid var(--rule);
+  background: var(--raised);
+}
 .pin-card-actions .btn { min-height: 44px; font-size: .82rem; }
 
 .map-sidebar {
@@ -165,6 +240,19 @@
 .measure-readout { display: grid; gap: .35rem; padding-top: .4rem; border-top: 1px solid var(--rule); }
 .measure-readout p { color: var(--muted); }
 
+.field-error { margin: .45rem 0 0; color: var(--danger); font-size: .82rem; }
+.pin-create-switch {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .4rem;
+  margin-bottom: .9rem;
+}
+.pin-create-switch .btn[aria-pressed="true"] {
+  border-color: var(--brass);
+  background: var(--raised);
+  color: var(--text);
+}
+
 .map-dialog.wide-dialog { width: min(52rem, calc(100% - 1.6rem)); }
 .azgaar-checklists {
   display: grid;
@@ -187,4 +275,20 @@
 @media (max-width: 900px) {
   .map-workspace, .azgaar-checklists { grid-template-columns: 1fr; }
   .map-toolbar .map-zoom-controls { margin-inline-start: 0; }
+}
+@media (max-width: 640px) {
+  .map-column > .pin-card {
+    position: relative;
+    left: auto !important;
+    top: auto !important;
+    visibility: visible !important;
+    width: 100%;
+    max-width: none;
+    max-height: none;
+    margin-top: .75rem;
+    overflow: visible;
+  }
+  .map-column > .pin-card .pin-card-body {
+    max-height: min(12.5rem, 40vh);
+  }
 }
